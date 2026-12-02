@@ -42,7 +42,7 @@ export class OutboxWorker {
 
         return result.affected === 1;
     }
-
+    // cron: Worker'ın belirli aralıklarla çalışmasını sağlar.
     @Cron(CronExpression.EVERY_10_SECONDS)
     async processPendingEvents(): Promise<void> {
         if (this.running) return;

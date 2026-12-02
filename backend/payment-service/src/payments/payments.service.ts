@@ -10,7 +10,7 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom } from 'rxjs';
-import { AxiosError } from 'axios';
+import axios from 'axios';
 import { DataSource, QueryFailedError, Repository } from 'typeorm';
 import {
     OutboxEvent,
@@ -139,6 +139,7 @@ export class PaymentsService {
         return payment;
     }
 
+
     private async getOrder(
         orderId: string,
         token: string,
@@ -154,21 +155,37 @@ export class PaymentsService {
                         headers: {
                             Authorization: `Bearer ${token}`,
                         },
+                        timeout: 5000,
                     },
                 ),
             );
 
             return response.data;
         } catch (error: unknown) {
-            if (error instanceof AxiosError) {
-                if (error.response?.status === 401) {
+            if (axios.isAxiosError(error)) {
+                const status = error.response?.status;
+
+                if (status === 404) {
+                    throw new NotFoundException('Sipariş bulunamadı');
+                }
+
+                if (status === 401 || status === 403) {
                     throw new ServiceUnavailableException(
-                        'Sipariş servisi kimlik doğrulaması başarısız',
+                        'Order Service kimlik doğrulaması başarısız',
                     );
                 }
 
-                if (error.response?.status === 404) {
-                    throw new NotFoundException('Sipariş bulunamadı');
+                if (error.code === 'ECONNABORTED' ||
+                    error.code === 'ETIMEDOUT') {
+                    throw new ServiceUnavailableException(
+                        'Order Service yanıt süresi aşıldı',
+                    );
+                }
+
+                if (status && status >= 500) {
+                    throw new ServiceUnavailableException(
+                        'Order Service geçici olarak kullanılamıyor',
+                    );
                 }
             }
 
@@ -177,6 +194,7 @@ export class PaymentsService {
             );
         }
     }
+
     async process(
         paymentId: string,
         userId: string,

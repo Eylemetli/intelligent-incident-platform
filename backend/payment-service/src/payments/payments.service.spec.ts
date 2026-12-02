@@ -168,6 +168,7 @@ describe('PaymentsService', () => {
         headers: {
           Authorization: `Bearer ${token}`,
         },
+        timeout: 5000,
       },
     );
 
@@ -271,6 +272,92 @@ describe('PaymentsService', () => {
 
     expect(repository.save).not.toHaveBeenCalled();
   });
+
+  it('Order Service timeout olursa 503 fırlatmalı', async () => {
+    const error = new AxiosError(
+      'timeout of 5000ms exceeded',
+      'ECONNABORTED',
+    );
+
+    httpService.get.mockReturnValue(
+      throwError(() => error),
+    );
+
+    await expect(
+      service.create(dto, userId, token),
+    ).rejects.toThrow(
+      'Order Service yanıt süresi aşıldı',
+    );
+
+    expect(httpService.get).toHaveBeenCalledWith(
+      `http://localhost:3002/orders/${orderId}`,
+      expect.objectContaining({
+        timeout: 5000,
+      }),
+    );
+
+    expect(repository.save).not.toHaveBeenCalled();
+  });
+
+  it('Order Service 500 dönerse 503 fırlatmalı', async () => {
+    const error = new AxiosError(
+      'Internal Server Error',
+      'ERR_BAD_RESPONSE',
+      { headers: new AxiosHeaders() },
+      {},
+      {
+        data: {},
+        status: 500,
+        statusText: 'Internal Server Error',
+        headers: {},
+        config: { headers: new AxiosHeaders() },
+      },
+    );
+
+    httpService.get.mockReturnValue(
+      throwError(() => error),
+    );
+
+    await expect(
+      service.create(dto, userId, token),
+    ).rejects.toThrow(
+      'Order Service geçici olarak kullanılamıyor',
+    );
+
+    expect(repository.save).not.toHaveBeenCalled();
+  });
+
+  it.each([401, 403])(
+    'Order Service %i dönerse 503 fırlatmalı',
+    async (status) => {
+      const error = new AxiosError(
+        'Authorization Error',
+        'ERR_BAD_RESPONSE',
+        { headers: new AxiosHeaders() },
+        {},
+        {
+          data: {},
+          status,
+          statusText: 'Authorization Error',
+          headers: {},
+          config: { headers: new AxiosHeaders() },
+        },
+      );
+
+      httpService.get.mockReturnValue(
+        throwError(() => error),
+      );
+
+      await expect(
+        service.create(dto, userId, token),
+      ).rejects.toThrow(
+        'Order Service kimlik doğrulaması başarısız',
+      );
+
+      expect(repository.save).not.toHaveBeenCalled();
+    },
+  );
+
   describe('process', () => {
     const paymentId = '814a46a4-fc51-4edb-ad2a-234712bb6f02';
 
