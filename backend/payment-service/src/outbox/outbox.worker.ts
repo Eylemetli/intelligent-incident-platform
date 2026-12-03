@@ -21,6 +21,12 @@ export class OutboxWorker {
     private readonly workerId = randomUUID();
     private running = false;
 
+    private readonly logContext = {
+        sourceService: 'payment-service',
+        component: 'outbox-worker',
+        workerId: this.workerId,
+    };
+
     constructor(
         @InjectRepository(OutboxEvent)
         private readonly outboxRepository: Repository<OutboxEvent>,
@@ -70,9 +76,12 @@ export class OutboxWorker {
                 .execute();
 
             if (recoveryResult.affected) {
-                this.logger.warn(
-                    `${recoveryResult.affected} adet takılı Outbox kaydı kurtarıldı`,
-                );
+                this.logger.warn({
+                    ...this.logContext,
+                    event: 'events_recovered',
+                    recoveredCount: recoveryResult.affected,
+                    leaseTimeoutMs: 60_000,
+                });
             }
             // Kayıtları transaction içinde kilitle ve sahiplen.
             const events = await this.dataSource.transaction(
@@ -107,13 +116,30 @@ export class OutboxWorker {
             );
 
             for (const event of events) {
+
+                const eventLogContext = {
+                    ...this.logContext,
+                    eventId: event.id,
+                    eventType: event.eventType,
+                    aggregateId: event.aggregateId,
+                };
+
+                this.logger.log({
+                    ...eventLogContext,
+                    event: 'event_claimed',
+                    attempts: event.attempts,
+                });
+
                 try {
                     const hasLease = await this.renewLease(event.id);
 
                     if (!hasLease) {
-                        this.logger.warn(
-                            `Outbox sahipliği kaybedildi: ${event.id}`,
-                        );
+                        this.logger.warn({
+                            ...eventLogContext,
+                            event: 'lease_lost',
+                            stage: 'before_send',
+                        });
+
                         continue;
                     }
 
@@ -141,22 +167,33 @@ export class OutboxWorker {
                     );
 
                     if (updateResult.affected !== 1) {
-                        this.logger.warn(
-                            `Outbox gönderildi ancak sahiplik kaybedildi: ${event.id}`,
-                        );
+                        this.logger.warn({
+                            ...eventLogContext,
+                            event: 'lease_lost',
+                            stage: 'after_send',
+                        });
+
                         continue;
                     }
 
-                    this.logger.log(`Outbox gönderildi: ${event.id}`);
+                    this.logger.log({
+                        ...eventLogContext,
+                        event: 'event_sent',
+                        status: OutboxStatus.SENT,
+                        attempts: event.attempts,
+                    });
 
-
-                    this.logger.log(`Outbox gönderildi: ${event.id}`);
-                } catch (error: unknown) {
+                }
+                catch (error: unknown) {
                     const attempts = event.attempts + 1;
 
                     const delaySeconds = Math.min(
                         10 * Math.pow(2, Math.min(attempts - 1, 10)),
                         300,
+                    );
+
+                    const nextAttemptAt = new Date(
+                        Date.now() + delaySeconds * 1000,
                     );
 
                     const retryResult = await this.outboxRepository.update(
@@ -168,30 +205,41 @@ export class OutboxWorker {
                         {
                             status: OutboxStatus.PENDING,
                             attempts,
-                            nextAttemptAt: new Date(
-                                Date.now() + delaySeconds * 1000,
-                            ),
+                            nextAttemptAt,
                             lockedAt: null,
                             lockedBy: null,
                         },
                     );
+
                     if (retryResult.affected !== 1) {
-                        this.logger.warn(
-                            `Outbox retry güncellenemedi, sahiplik kaybedildi: ${event.id}`,
-                        );
+                        this.logger.warn({
+                            ...eventLogContext,
+                            event: 'lease_lost',
+                            stage: 'retry_update',
+                        });
+
                         continue;
                     }
 
-                    this.logger.warn(
-                        `Outbox gönderilemedi: ${event.id}, deneme=${attempts}`,
-                    );
+                    this.logger.warn({
+                        ...eventLogContext,
+                        event: 'retry_scheduled',
+                        status: OutboxStatus.PENDING,
+                        attempts,
+                        delaySeconds,
+                        nextAttemptAt: nextAttemptAt.toISOString(),
+                    });
                 }
+
             }
         } catch (error: unknown) {
-            this.logger.error(
-                'Outbox Worker çalışırken hata oluştu',
-                error instanceof Error ? error.stack : String(error),
-            );
+            this.logger.error({
+                ...this.logContext,
+                event: 'worker_failed',
+                errorType: error instanceof Error
+                    ? error.name
+                    : 'UnknownError',
+            });
         } finally {
             this.running = false;
         }

@@ -1,5 +1,6 @@
 import {
     Injectable,
+    Logger,
     BadRequestException,
     ConflictException,
     ForbiddenException,
@@ -26,6 +27,8 @@ import {
 
 @Injectable()
 export class PaymentsService {
+
+    private readonly logger = new Logger(PaymentsService.name);
 
     constructor(
         @InjectRepository(Payment)
@@ -140,12 +143,27 @@ export class PaymentsService {
     }
 
 
+
     private async getOrder(
         orderId: string,
         token: string,
     ): Promise<OrderResponse> {
         const baseUrl =
             this.configService.getOrThrow<string>('ORDER_SERVICE_URL');
+
+        const startTime = Date.now();
+
+        const logContext = {
+            sourceService: 'payment-service',
+            targetService: 'order-service',
+            operation: 'getOrder',
+            orderId,
+        };
+
+        this.logger.log({
+            ...logContext,
+            event: 'request_started',
+        });
 
         try {
             const response = await firstValueFrom(
@@ -160,11 +178,38 @@ export class PaymentsService {
                 ),
             );
 
-            return response.data;
-        } catch (error: unknown) {
-            if (axios.isAxiosError(error)) {
-                const status = error.response?.status;
+            this.logger.log({
+                ...logContext,
+                event: 'request_completed',
+                statusCode: response.status,
+                durationMs: Date.now() - startTime,
+            });
 
+            return response.data;
+
+        } catch (error: unknown) {
+            const axiosError = axios.isAxiosError(error);
+            const status = axiosError
+                ? error.response?.status
+                : undefined;
+
+            const errorLog = {
+                ...logContext,
+                event: 'request_failed',
+                upstreamStatusCode: status ?? null,
+                durationMs: Date.now() - startTime,
+                errorCode: axiosError
+                    ? error.code ?? 'UNKNOWN_ERROR'
+                    : 'UNKNOWN_ERROR',
+            };
+
+            if (status === 404) {
+                this.logger.warn(errorLog);
+            } else {
+                this.logger.error(errorLog);
+            }
+
+            if (axios.isAxiosError(error)) {
                 if (status === 404) {
                     throw new NotFoundException('Sipariş bulunamadı');
                 }
@@ -175,8 +220,10 @@ export class PaymentsService {
                     );
                 }
 
-                if (error.code === 'ECONNABORTED' ||
-                    error.code === 'ETIMEDOUT') {
+                if (
+                    error.code === 'ECONNABORTED' ||
+                    error.code === 'ETIMEDOUT'
+                ) {
                     throw new ServiceUnavailableException(
                         'Order Service yanıt süresi aşıldı',
                     );
@@ -194,6 +241,7 @@ export class PaymentsService {
             );
         }
     }
+
 
     async process(
         paymentId: string,

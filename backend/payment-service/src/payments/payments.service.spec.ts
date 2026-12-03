@@ -5,6 +5,7 @@ import { HttpService } from '@nestjs/axios';
 import { ConfigService } from '@nestjs/config';
 import { PaymentProcessResult } from './dto/process-payment.dto';
 import {
+  Logger,
   BadRequestException,
   ConflictException,
   NotFoundException,
@@ -153,6 +154,9 @@ describe('PaymentsService', () => {
     repository.save.mockResolvedValue(payment);
   });
 
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
   it('PaymentsService tanımlanmalı', () => {
     expect(service).toBeDefined();
   });
@@ -357,6 +361,125 @@ describe('PaymentsService', () => {
       expect(repository.save).not.toHaveBeenCalled();
     },
   );
+
+
+  describe('structured logging', () => {
+
+    it('başarılı Order Service isteğini loglamalı', async () => {
+      const logSpy = jest
+        .spyOn(Logger.prototype, 'log')
+        .mockImplementation(() => { });
+
+      mockOrderResponse(order);
+
+      await service.create(dto, userId, token);
+
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceService: 'payment-service',
+          targetService: 'order-service',
+          operation: 'getOrder',
+          orderId,
+          event: 'request_started',
+        }),
+      );
+
+      expect(logSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceService: 'payment-service',
+          targetService: 'order-service',
+          operation: 'getOrder',
+          orderId,
+          event: 'request_completed',
+          statusCode: 200,
+          durationMs: expect.any(Number),
+        }),
+      );
+    });
+
+    it('başarısız Order Service isteğini loglamalı', async () => {
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => { });
+
+      const error = new AxiosError(
+        'Connection refused',
+        'ECONNREFUSED',
+      );
+
+      httpService.get.mockReturnValue(
+        throwError(() => error),
+      );
+
+      await expect(
+        service.create(dto, userId, token),
+      ).rejects.toThrow(ServiceUnavailableException);
+
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sourceService: 'payment-service',
+          targetService: 'order-service',
+          operation: 'getOrder',
+          orderId,
+          event: 'request_failed',
+          upstreamStatusCode: null,
+          errorCode: 'ECONNREFUSED',
+          durationMs: expect.any(Number),
+        }),
+      );
+    });
+
+    it('JWT tokenını başarılı ve başarısız isteklerde loglamamalı', async () => {
+      const logSpy = jest
+        .spyOn(Logger.prototype, 'log')
+        .mockImplementation(() => { });
+
+      const errorSpy = jest
+        .spyOn(Logger.prototype, 'error')
+        .mockImplementation(() => { });
+
+      const warnSpy = jest
+        .spyOn(Logger.prototype, 'warn')
+        .mockImplementation(() => { });
+
+      // Başarılı istek
+      mockOrderResponse(order);
+
+      await service.create(dto, userId, token);
+
+      // Başarısız istek
+      const error = new AxiosError(
+        'Connection refused',
+        'ECONNREFUSED',
+        {
+          headers: new AxiosHeaders({
+            Authorization: `Bearer ${token}`,
+          }),
+        },
+      );
+
+      httpService.get.mockReturnValue(
+        throwError(() => error),
+      );
+
+      await expect(
+        service.create(dto, userId, token),
+      ).rejects.toThrow(ServiceUnavailableException);
+
+      const allLogs = JSON.stringify([
+        ...logSpy.mock.calls,
+        ...errorSpy.mock.calls,
+        ...warnSpy.mock.calls,
+      ]);
+
+      expect(logSpy).toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalled();
+
+      expect(allLogs).not.toContain(token);
+      expect(allLogs).not.toContain('Authorization');
+    });
+
+  });
 
   describe('process', () => {
     const paymentId = '814a46a4-fc51-4edb-ad2a-234712bb6f02';

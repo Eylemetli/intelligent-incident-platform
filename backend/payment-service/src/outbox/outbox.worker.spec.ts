@@ -14,6 +14,9 @@ import {
 
 describe('OutboxWorker', () => {
     let worker: OutboxWorker;
+    let logSpy: jest.SpyInstance;
+    let warnSpy: jest.SpyInstance;
+    let errorSpy: jest.SpyInstance;
 
     const payload = {
         title: 'Ödeme işlemi başarısız',
@@ -84,6 +87,18 @@ describe('OutboxWorker', () => {
     beforeEach(async () => {
         jest.resetAllMocks();
 
+        logSpy = jest
+            .spyOn(Logger.prototype, 'log')
+            .mockImplementation(() => { });
+
+        warnSpy = jest
+            .spyOn(Logger.prototype, 'warn')
+            .mockImplementation(() => { });
+
+        errorSpy = jest
+            .spyOn(Logger.prototype, 'error')
+            .mockImplementation(() => { });
+
         recoveryQueryBuilder.update.mockReturnThis();
         recoveryQueryBuilder.set.mockReturnThis();
         recoveryQueryBuilder.where.mockReturnThis();
@@ -140,6 +155,10 @@ describe('OutboxWorker', () => {
         worker = module.get<OutboxWorker>(OutboxWorker);
     });
 
+    afterEach(() => {
+        jest.restoreAllMocks();
+    });
+
     it('PENDING olay başarıyla gönderildiğinde SENT olmalı', async () => {
         const event = makeEvent();
         claimQueryBuilder.getMany.mockResolvedValue([event]);
@@ -168,6 +187,28 @@ describe('OutboxWorker', () => {
         expect(event.status).toBe(OutboxStatus.PROCESSING);
         expect(event.lockedAt).toBeInstanceOf(Date);
         expect(event.lockedBy).toEqual(expect.any(String));
+        expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                sourceService: 'payment-service',
+                component: 'outbox-worker',
+                workerId: event.lockedBy,
+                eventId: event.id,
+                eventType: event.eventType,
+                aggregateId: event.aggregateId,
+                event: 'event_claimed',
+                attempts: 0,
+            }),
+        );
+
+        expect(logSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                workerId: event.lockedBy,
+                eventId: event.id,
+                event: 'event_sent',
+                status: OutboxStatus.SENT,
+                attempts: 0,
+            }),
+        );
     });
 
     it('HTTP isteği başarısızsa retry için PENDING yapmalı', async () => {
@@ -209,6 +250,26 @@ describe('OutboxWorker', () => {
         expect(update.nextAttemptAt.getTime()).toBeLessThanOrEqual(
             after + 10_000,
         );
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                sourceService: 'payment-service',
+                component: 'outbox-worker',
+                workerId: event.lockedBy,
+                eventId: event.id,
+                event: 'retry_scheduled',
+                status: OutboxStatus.PENDING,
+                attempts: 1,
+                delaySeconds: 10,
+                nextAttemptAt: update.nextAttemptAt.toISOString(),
+            }),
+        );
+
+        expect(logSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+                eventId: event.id,
+                event: 'event_sent',
+            }),
+        );
     });
 
     it('takılı kalan PROCESSING kayıtlarını kurtarmalı', async () => {
@@ -235,6 +296,16 @@ describe('OutboxWorker', () => {
         );
 
         expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                sourceService: 'payment-service',
+                component: 'outbox-worker',
+                workerId: expect.any(String),
+                event: 'events_recovered',
+                recoveredCount: 2,
+                leaseTimeoutMs: 60_000,
+            }),
+        );
     });
 
 
@@ -348,48 +419,139 @@ describe('OutboxWorker', () => {
                 lockedAt: expect.any(Date),
             },
         );
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                workerId: event.lockedBy,
+                eventId: event.id,
+                event: 'lease_lost',
+                stage: 'before_send',
+            }),
+        );
+
+        expect(logSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+                eventId: event.id,
+                event: 'event_sent',
+            }),
+        );
     });
+
 
     it('gönderim sonrası sahiplik kaybedilirse başarı logu yerine uyarı vermeli', async () => {
         const event = makeEvent();
 
         claimQueryBuilder.getMany.mockResolvedValue([event]);
 
-        // İlk update: lease yenileme başarılı.
         repository.update.mockResolvedValueOnce({
             affected: 1,
         });
 
-        // İkinci update: SENT güncellemesi sahiplik kaybı nedeniyle başarısız.
         repository.update.mockResolvedValueOnce({
             affected: 0,
         });
 
-        const logSpy = jest
-            .spyOn(Logger.prototype, 'log')
-            .mockImplementation();
+        await worker.processPendingEvents();
 
-        const warnSpy = jest
-            .spyOn(Logger.prototype, 'warn')
-            .mockImplementation();
+        expect(incidentClient.createIncident).toHaveBeenCalledTimes(1);
 
-        try {
-            await worker.processPendingEvents();
+        expect(repository.update).toHaveBeenCalledTimes(2);
 
-            expect(incidentClient.createIncident).toHaveBeenCalledTimes(1);
+        expect(logSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'event_sent',
+                eventId: event.id,
+            }),
+        );
 
-            expect(repository.update).toHaveBeenCalledTimes(2);
-
-            expect(logSpy).not.toHaveBeenCalledWith(
-                `Outbox gönderildi: ${event.id}`,
-            );
-
-            expect(warnSpy).toHaveBeenCalledWith(
-                `Outbox gönderildi ancak sahiplik kaybedildi: ${event.id}`,
-            );
-        } finally {
-            logSpy.mockRestore();
-            warnSpy.mockRestore();
-        }
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                sourceService: 'payment-service',
+                component: 'outbox-worker',
+                workerId: event.lockedBy,
+                event: 'lease_lost',
+                eventId: event.id,
+                stage: 'after_send',
+            }),
+        );
     });
+
+
+    it('retry sırasında sahiplik kaybedilirse uyarı vermeli', async () => {
+        const event = makeEvent();
+
+        claimQueryBuilder.getMany.mockResolvedValue([event]);
+
+        // Lease yenilemesi başarılı.
+        repository.update.mockResolvedValueOnce({
+            affected: 1,
+        });
+
+        // Retry güncellemesi başarısız.
+        repository.update.mockResolvedValueOnce({
+            affected: 0,
+        });
+
+        incidentClient.createIncident.mockRejectedValue(
+            new Error('Incident Service erişilemiyor'),
+        );
+
+        await worker.processPendingEvents();
+
+        expect(incidentClient.createIncident).toHaveBeenCalledTimes(1);
+
+        expect(repository.update).toHaveBeenCalledTimes(2);
+
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                workerId: event.lockedBy,
+                eventId: event.id,
+                event: 'lease_lost',
+                stage: 'retry_update',
+            }),
+        );
+
+        expect(warnSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+                eventId: event.id,
+                event: 'retry_scheduled',
+            }),
+        );
+
+        expect(logSpy).not.toHaveBeenCalledWith(
+            expect.objectContaining({
+                eventId: event.id,
+                event: 'event_sent',
+            }),
+        );
+    });
+
+    it('beklenmeyen Worker hatasını loglamalı ve yeniden çalışabilmeli', async () => {
+        recoveryQueryBuilder.execute.mockRejectedValueOnce(
+            new Error('Database connection failed'),
+        );
+
+        await worker.processPendingEvents();
+
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                sourceService: 'payment-service',
+                component: 'outbox-worker',
+                workerId: expect.any(String),
+                event: 'worker_failed',
+                errorType: 'Error',
+            }),
+        );
+
+        expect(dataSource.transaction).not.toHaveBeenCalled();
+
+        // Veritabanı tekrar erişilebilir durumda.
+        recoveryQueryBuilder.execute.mockResolvedValue({
+            affected: 0,
+        });
+
+        await worker.processPendingEvents();
+
+        expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+    });
+
 });
