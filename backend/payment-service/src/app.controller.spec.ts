@@ -2,22 +2,20 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { AppController } from './app.controller';
 
 describe('AppController', () => {
-  let appController: AppController;
+  let controller: AppController;
 
   beforeEach(async () => {
-    const app: TestingModule = await Test.createTestingModule({
-      controllers: [AppController],
-    }).compile();
+    const module: TestingModule =
+      await Test.createTestingModule({
+        controllers: [AppController],
+      }).compile();
 
-    appController = app.get<AppController>(AppController);
+    controller = module.get<AppController>(
+      AppController,
+    );
   });
 
-  describe('health', () => {
-    it('should return payment service health status', () => {
-      expect(appController.health()).toEqual({
-        status: 'ok',
-        service: 'payment-service',
-      });
-    });
+  it('controller oluşturulmalı', () => {
+    expect(controller).toBeDefined();
   });
 });

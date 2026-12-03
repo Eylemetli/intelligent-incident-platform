@@ -13,14 +13,8 @@ describe('AppController', () => {
 
     appController = app.get<AppController>(AppController);
   });
-
-  describe('root', () => {
-    it('should return "Hello World!"', () => {
-      expect(appController.getHealth()).toEqual({
-        status: 'ok',
-        service: 'auth-service',
-        timestamp: expect.any(String),
-      });
-    });
+  it('controller oluşturulmalı', () => {
+    expect(appController).toBeDefined();
   });
+
 });

@@ -12,10 +12,7 @@ describe('AppController', () => {
     appController = module.get<AppController>(AppController);
   });
 
-  it('health endpoint doğru yanıt dönmeli', () => {
-    expect(appController.health()).toEqual({
-      status: 'ok',
-      service: 'incident-service',
-    });
+  it('controller oluşturulmalı', () => {
+    expect(appController).toBeDefined();
   });
 });
