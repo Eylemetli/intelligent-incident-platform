@@ -5,6 +5,7 @@ import { AppController } from './app.controller';
 import { PaymentsModule } from './payments/payments.module';
 import { ScheduleModule } from '@nestjs/schedule';
 import { HealthModule } from './health/health.module';
+import { MetricsModule } from './metrics/metrics.module';
 
 @Module({
   imports: [
@@ -28,6 +29,7 @@ import { HealthModule } from './health/health.module';
     ScheduleModule.forRoot(),
     PaymentsModule,
     HealthModule,
+    MetricsModule,
   ],
   controllers: [AppController],
   providers: [],

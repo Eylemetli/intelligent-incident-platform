@@ -8,6 +8,7 @@ import { User } from './users/entities/user.entity';
 import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { HealthModule } from './health/health.module';
+import { MetricsModule } from './metrics/metrics.module';
 
 @Module({
   imports: [
@@ -34,6 +35,8 @@ import { HealthModule } from './health/health.module';
     AuthModule,
 
     HealthModule,
+
+    MetricsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

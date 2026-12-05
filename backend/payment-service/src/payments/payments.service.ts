@@ -24,6 +24,7 @@ import {
     ProcessPaymentDto,
     PaymentProcessResult,
 } from './dto/process-payment.dto';
+import { MetricsService } from '../metrics/metrics.service';
 
 @Injectable()
 export class PaymentsService {
@@ -36,6 +37,7 @@ export class PaymentsService {
         private readonly httpService: HttpService,
         private readonly configService: ConfigService,
         private readonly dataSource: DataSource,
+        private readonly metricsService: MetricsService,
     ) { }
     async create(
         dto: CreatePaymentDto,
@@ -91,7 +93,12 @@ export class PaymentsService {
         });
 
         try {
-            return await this.paymentRepository.save(payment);
+            const savedPayment =
+                await this.paymentRepository.save(payment);
+
+            this.metricsService.incrementPaymentsCreated();
+
+            return savedPayment;
         } catch (error: unknown) {
             // PostgreSQL unique constraint violation: 23505
             if (
@@ -258,76 +265,89 @@ export class PaymentsService {
                 ? dto.failureReason!
                 : null;
 
-        return this.dataSource.transaction(async (manager) => {
-            // 1. Ödemeyi yalnızca pending durumundaysa güncelle
-            const result = await manager
-                .createQueryBuilder()
-                .update(Payment)
-                .set({
-                    status,
-                    failureReason,
-                })
-                .where('id = :paymentId', { paymentId })
-                .andWhere('user_id = :userId', { userId })
-                .andWhere('status = :pending', {
-                    pending: PaymentStatus.PENDING,
-                })
-                .execute();
+        const processedPayment = await this.dataSource.transaction(
+            async (manager) => {
+                // 1. Ödemeyi yalnızca pending durumundaysa güncelle
+                const result = await manager
+                    .createQueryBuilder()
+                    .update(Payment)
+                    .set({
+                        status,
+                        failureReason,
+                    })
+                    .where('id = :paymentId', { paymentId })
+                    .andWhere('user_id = :userId', { userId })
+                    .andWhere('status = :pending', {
+                        pending: PaymentStatus.PENDING,
+                    })
+                    .execute();
 
-            if (result.affected !== 1) {
-                const existingPayment = await manager.findOne(Payment, {
+                if (result.affected !== 1) {
+                    const existingPayment = await manager.findOne(Payment, {
+                        where: {
+                            id: paymentId,
+                            userId,
+                        },
+                    });
+
+                    if (!existingPayment) {
+                        throw new NotFoundException('Ödeme bulunamadı');
+                    }
+
+                    throw new ConflictException(
+                        'Yalnızca bekleyen ödemeler işlenebilir',
+                    );
+                }
+
+                // 2. Güncellenmiş ödemeyi getir
+                const updatedPayment = await manager.findOne(Payment, {
                     where: {
                         id: paymentId,
                         userId,
                     },
                 });
 
-                if (!existingPayment) {
+                if (!updatedPayment) {
                     throw new NotFoundException('Ödeme bulunamadı');
                 }
 
-                throw new ConflictException(
-                    'Yalnızca bekleyen ödemeler işlenebilir',
-                );
-            }
+                // 3. Ödeme başarısızsa Outbox kaydı oluştur
+                if (updatedPayment.status === PaymentStatus.FAILED) {
+                    const outboxEvent = manager.create(OutboxEvent, {
+                        eventType: 'payment.failed',
+                        aggregateId: updatedPayment.id,
+                        payload: {
+                            title: 'Ödeme işlemi başarısız',
+                            description:
+                                `Payment ID: ${updatedPayment.id}. ` +
+                                `Hata: ${updatedPayment.failureReason ?? 'Bilinmeyen hata'}`,
+                            sourceService: 'payment-service',
+                            severity: 'high',
+                            errorCode: 'PAYMENT_FAILED',
+                        },
+                        status: OutboxStatus.PENDING,
+                        attempts: 0,
+                        nextAttemptAt: new Date(),
+                        sentAt: null,
+                    });
 
-            // 2. Güncellenmiş ödemeyi getir
-            const updatedPayment = await manager.findOne(Payment, {
-                where: {
-                    id: paymentId,
-                    userId,
-                },
+                    await manager.save(OutboxEvent, outboxEvent);
+                }
+
+                // Transaction başarıyla tamamlanınca commit edilir
+                return updatedPayment;
             });
 
-            if (!updatedPayment) {
-                throw new NotFoundException('Ödeme bulunamadı');
-            }
+        this.metricsService.incrementPaymentsProcessed(
+            status === PaymentStatus.SUCCESS
+                ? 'success'
+                : 'failed',
+        );
 
-            // 3. Ödeme başarısızsa Outbox kaydı oluştur
-            if (updatedPayment.status === PaymentStatus.FAILED) {
-                const outboxEvent = manager.create(OutboxEvent, {
-                    eventType: 'payment.failed',
-                    aggregateId: updatedPayment.id,
-                    payload: {
-                        title: 'Ödeme işlemi başarısız',
-                        description:
-                            `Payment ID: ${updatedPayment.id}. ` +
-                            `Hata: ${updatedPayment.failureReason ?? 'Bilinmeyen hata'}`,
-                        sourceService: 'payment-service',
-                        severity: 'high',
-                        errorCode: 'PAYMENT_FAILED',
-                    },
-                    status: OutboxStatus.PENDING,
-                    attempts: 0,
-                    nextAttemptAt: new Date(),
-                    sentAt: null,
-                });
+        if (processedPayment.status === PaymentStatus.FAILED) {
+            this.metricsService.incrementOutboxEventsCreated();
+        }
 
-                await manager.save(OutboxEvent, outboxEvent);
-            }
-
-            // Transaction başarıyla tamamlanınca commit edilir
-            return updatedPayment;
-        });
+        return processedPayment;
     }
 }

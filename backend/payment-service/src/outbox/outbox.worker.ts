@@ -4,6 +4,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
+import { MetricsService } from '../metrics/metrics.service';
 
 import {
     OutboxEvent,
@@ -32,6 +33,7 @@ export class OutboxWorker {
         private readonly outboxRepository: Repository<OutboxEvent>,
         private readonly incidentClient: IncidentClientService,
         private readonly dataSource: DataSource,
+        private readonly metricsService: MetricsService,
     ) { }
     //Bu metot yalnızca ilgili worker'ın sahip olduğu kaydın lease süresini yeniler.
     private async renewLease(eventId: string): Promise<boolean> {
@@ -47,6 +49,27 @@ export class OutboxWorker {
         );
 
         return result.affected === 1;
+    }
+
+    private async updatePendingMetrics(): Promise<void> {
+        try {
+            const pendingCount = await this.outboxRepository.count({
+                where: {
+                    status: OutboxStatus.PENDING,
+                },
+            });
+
+            this.metricsService.setOutboxEventsPending(pendingCount);
+        } catch (error: unknown) {
+            this.logger.warn({
+                ...this.logContext,
+                event: 'pending_metrics_update_failed',
+                errorType:
+                    error instanceof Error
+                        ? error.name
+                        : 'UnknownError',
+            });
+        }
     }
     // cron: Worker'ın belirli aralıklarla çalışmasını sağlar.
     @Cron(CronExpression.EVERY_10_SECONDS)
@@ -76,6 +99,10 @@ export class OutboxWorker {
                 .execute();
 
             if (recoveryResult.affected) {
+                this.metricsService.incrementOutboxEventsRecovered(
+                    recoveryResult.affected,
+                );
+
                 this.logger.warn({
                     ...this.logContext,
                     event: 'events_recovered',
@@ -175,6 +202,7 @@ export class OutboxWorker {
 
                         continue;
                     }
+                    this.metricsService.incrementOutboxEventsSent();
 
                     this.logger.log({
                         ...eventLogContext,
@@ -220,6 +248,7 @@ export class OutboxWorker {
 
                         continue;
                     }
+                    this.metricsService.incrementOutboxEventsRetried();
 
                     this.logger.warn({
                         ...eventLogContext,
@@ -241,7 +270,11 @@ export class OutboxWorker {
                     : 'UnknownError',
             });
         } finally {
-            this.running = false;
+            try {
+                await this.updatePendingMetrics();
+            } finally {
+                this.running = false;
+            }
         }
     }
 }

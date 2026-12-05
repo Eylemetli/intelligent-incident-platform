@@ -6,6 +6,7 @@ import { AppService } from './app.service';
 import { Incident } from './incidents/entities/incident.entity';
 import { IncidentsModule } from './incidents/incidents.module';
 import { HealthModule } from './health/health.module';
+import { MetricsModule } from './metrics/metrics.module';
 
 @Module({
   imports: [
@@ -32,6 +33,8 @@ import { HealthModule } from './health/health.module';
     IncidentsModule,
 
     HealthModule,
+
+    MetricsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

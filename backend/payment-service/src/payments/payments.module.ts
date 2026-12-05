@@ -7,6 +7,7 @@ import { AuthModule } from '../auth/auth.module';
 import { HttpModule } from '@nestjs/axios';
 import { IncidentClientModule } from '../incident-client/incident-client.module';
 import { OutboxModule } from '../outbox/outbox.module';
+import { MetricsModule } from '../metrics/metrics.module';
 
 @Module({
   imports: [TypeOrmModule.forFeature([Payment]), AuthModule,
@@ -15,7 +16,8 @@ import { OutboxModule } from '../outbox/outbox.module';
     maxRedirects: 0,
   }),
     OutboxModule,
-    IncidentClientModule,],
+    IncidentClientModule,
+    MetricsModule,],
   controllers: [PaymentsController],
   providers: [PaymentsService],
 })

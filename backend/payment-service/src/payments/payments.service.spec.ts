@@ -19,6 +19,11 @@ import { IncidentClientService } from '../incident-client/incident-client.servic
 import { PaymentsService } from './payments.service';
 import { Payment, PaymentStatus } from './entities/payment.entity';
 import { DataSource } from 'typeorm';
+import { MetricsService } from '../metrics/metrics.service';
+import {
+  OutboxEvent,
+  OutboxStatus,
+} from '../outbox/entities/outbox-event.entity';
 
 describe('PaymentsService', () => {
   let service: PaymentsService;
@@ -95,6 +100,12 @@ describe('PaymentsService', () => {
     transaction: jest.fn(),
   };
 
+  const metricsService = {
+    incrementPaymentsCreated: jest.fn(),
+    incrementPaymentsProcessed: jest.fn(),
+    incrementOutboxEventsCreated: jest.fn(),
+  };
+
 
   beforeEach(async () => {
     jest.resetAllMocks();
@@ -143,6 +154,10 @@ describe('PaymentsService', () => {
           provide: IncidentClientService,
           useValue: incidentClientService,
         },
+        {
+          provide: MetricsService,
+          useValue: metricsService,
+        },
       ],
     }).compile();
 
@@ -187,6 +202,11 @@ describe('PaymentsService', () => {
 
     expect(repository.save).toHaveBeenCalled();
     expect(result).toEqual(payment);
+
+    // Yeni ödeme başarıyla kaydedildiğinde sayaç artmalı.
+    expect(
+      metricsService.incrementPaymentsCreated,
+    ).toHaveBeenCalledTimes(1);
   });
 
   it('onaylanmamış siparişi reddetmeli', async () => {
@@ -200,6 +220,34 @@ describe('PaymentsService', () => {
     ).rejects.toThrow(ConflictException);
 
     expect(repository.save).not.toHaveBeenCalled();
+  });
+
+  it('mevcut ödemeyi tekrar döndürmeli ve metriği artırmamalı', async () => {
+    // Daha önce oluşturulmuş ödeme kaydını simüle et.
+    const existingPayment = {
+      id: 'payment-id',
+      orderId: dto.orderId,
+      userId,
+      amount: dto.amount.toFixed(2),
+      currency: dto.currency?.toUpperCase() ?? 'TRY',
+      status: PaymentStatus.PENDING,
+      failureReason: null,
+    };
+
+    repository.findOne.mockResolvedValueOnce(existingPayment);
+
+    const result = await service.create(dto, userId, token);
+
+    // Mevcut ödeme kaydı döndürülmeli.
+    expect(result).toEqual(existingPayment);
+
+    // Yeni ödeme kaydedilmemeli.
+    expect(repository.save).not.toHaveBeenCalled();
+
+    // Yeni ödeme oluşturulmadığı için sayaç artmamalı.
+    expect(
+      metricsService.incrementPaymentsCreated,
+    ).not.toHaveBeenCalled();
   });
 
   it('yanlış ödeme tutarını reddetmeli', async () => {
@@ -275,6 +323,10 @@ describe('PaymentsService', () => {
     ).rejects.toThrow(ServiceUnavailableException);
 
     expect(repository.save).not.toHaveBeenCalled();
+    // Ödeme oluşturulamadığı için sayaç artmamalı.
+    expect(
+      metricsService.incrementPaymentsCreated,
+    ).not.toHaveBeenCalled();
   });
 
   it('Order Service timeout olursa 503 fırlatmalı', async () => {
@@ -502,6 +554,81 @@ describe('PaymentsService', () => {
       expect(result.status).toBe(PaymentStatus.SUCCESS);
       expect(queryBuilder.execute).toHaveBeenCalled();
       expect(manager.findOne).toHaveBeenCalled();
+      // Başarılı ödeme sayacı bir kez artırılmalı.
+      expect(
+        metricsService.incrementPaymentsProcessed,
+      ).toHaveBeenCalledTimes(1);
+
+      expect(
+        metricsService.incrementPaymentsProcessed,
+      ).toHaveBeenCalledWith('success');
+
+      // Başarılı ödeme için Outbox event sayacı artmamalı.
+      expect(
+        metricsService.incrementOutboxEventsCreated,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('bekleyen ödemeyi başarısız sonuçlandırmalı ve outbox oluşturmalı', async () => {
+      // Bekleyen ödemenin güncellenmesini simüle et.
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+
+      const failedPayment = {
+        ...payment,
+        id: paymentId,
+        status: PaymentStatus.FAILED,
+        failureReason: 'Test ödeme hatası',
+      };
+
+      manager.findOne.mockResolvedValue(failedPayment);
+
+      // Oluşturulan Outbox nesnesini döndür.
+      manager.create.mockImplementation(
+        (_entity, data) => data,
+      );
+
+      manager.save.mockResolvedValue({});
+
+      const result = await service.process(paymentId, userId, {
+        result: PaymentProcessResult.FAILED,
+        failureReason: 'Test ödeme hatası',
+      });
+
+      expect(result.status).toBe(PaymentStatus.FAILED);
+
+      // Outbox event oluşturulduğunu doğrula.
+      expect(manager.create).toHaveBeenCalledWith(
+        OutboxEvent,
+        expect.objectContaining({
+          eventType: 'payment.failed',
+          aggregateId: paymentId,
+          status: OutboxStatus.PENDING,
+          attempts: 0,
+        }),
+      );
+
+      // Outbox event kaydedilmiş olmalı.
+      expect(manager.save).toHaveBeenCalledWith(
+        OutboxEvent,
+        expect.objectContaining({
+          eventType: 'payment.failed',
+          aggregateId: paymentId,
+        }),
+      );
+
+      // Başarısız ödeme metriği artırılmalı.
+      expect(
+        metricsService.incrementPaymentsProcessed,
+      ).toHaveBeenCalledTimes(1);
+
+      expect(
+        metricsService.incrementPaymentsProcessed,
+      ).toHaveBeenCalledWith('failed');
+
+      // Outbox oluşturma metriği artırılmalı.
+      expect(
+        metricsService.incrementOutboxEventsCreated,
+      ).toHaveBeenCalledTimes(1);
     });
 
     it('zaten sonuçlandırılmış ödemeyi tekrar işlememeli', async () => {
@@ -519,6 +646,16 @@ describe('PaymentsService', () => {
           failureReason: 'Test hatası',
         }),
       ).rejects.toThrow(ConflictException);
+
+      // Ödeme tekrar işlenmediği için sayaç artmamalı.
+      expect(
+        metricsService.incrementPaymentsProcessed,
+      ).not.toHaveBeenCalled();
+
+      // Outbox event oluşturulmadığı için sayaç artmamalı.
+      expect(
+        metricsService.incrementOutboxEventsCreated,
+      ).not.toHaveBeenCalled();
     });
 
     it('başka kullanıcıya ait ödemeyi işlememeli', async () => {
@@ -531,5 +668,27 @@ describe('PaymentsService', () => {
         }),
       ).rejects.toThrow(NotFoundException);
     });
+  });
+  it('should not increment metrics when transaction fails', async () => {
+    // Transaction hatasını simüle et.
+    const error = new Error('Transaction failed');
+
+    dataSource.transaction.mockRejectedValueOnce(error);
+
+    await expect(
+      service.process('payment-id', 'user-id', {
+        result: PaymentProcessResult.FAILED,
+        failureReason: 'Test transaction failure',
+      }),
+    ).rejects.toBe(error);
+
+    // Transaction başarısızsa metrikler artırılmamalı.
+    expect(
+      metricsService.incrementPaymentsProcessed,
+    ).not.toHaveBeenCalled();
+
+    expect(
+      metricsService.incrementOutboxEventsCreated,
+    ).not.toHaveBeenCalled();
   });
 });

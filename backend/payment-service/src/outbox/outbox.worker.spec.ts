@@ -11,6 +11,7 @@ import {
 import {
     IncidentClientService,
 } from '../incident-client/incident-client.service';
+import { MetricsService } from '../metrics/metrics.service';
 
 describe('OutboxWorker', () => {
     let worker: OutboxWorker;
@@ -65,6 +66,7 @@ describe('OutboxWorker', () => {
     const repository = {
         createQueryBuilder: jest.fn(),
         update: jest.fn(),
+        count: jest.fn().mockResolvedValue(0),
     };
 
     const managerRepository = {
@@ -84,8 +86,16 @@ describe('OutboxWorker', () => {
         createIncident: jest.fn(),
     };
 
+    const metricsService = {
+        incrementOutboxEventsSent: jest.fn(),
+        incrementOutboxEventsRetried: jest.fn(),
+        incrementOutboxEventsRecovered: jest.fn(),
+        setOutboxEventsPending: jest.fn(),
+    };
+
     beforeEach(async () => {
         jest.resetAllMocks();
+        repository.count.mockResolvedValue(0);
 
         logSpy = jest
             .spyOn(Logger.prototype, 'log')
@@ -149,6 +159,10 @@ describe('OutboxWorker', () => {
                     provide: DataSource,
                     useValue: dataSource,
                 },
+                {
+                    provide: MetricsService,
+                    useValue: metricsService,
+                },
             ],
         }).compile();
 
@@ -209,6 +223,15 @@ describe('OutboxWorker', () => {
                 attempts: 0,
             }),
         );
+        // Başarılı gönderim sayacı bir kez artırılmalı.
+        expect(
+            metricsService.incrementOutboxEventsSent,
+        ).toHaveBeenCalledTimes(1);
+
+        // Başarılı gönderimde retry sayacı artmamalı.
+        expect(
+            metricsService.incrementOutboxEventsRetried,
+        ).not.toHaveBeenCalled();
     });
 
     it('HTTP isteği başarısızsa retry için PENDING yapmalı', async () => {
@@ -270,6 +293,15 @@ describe('OutboxWorker', () => {
                 event: 'event_sent',
             }),
         );
+        // Retry planlandığı için sayaç artırılmalı.
+        expect(
+            metricsService.incrementOutboxEventsRetried,
+        ).toHaveBeenCalledTimes(1);
+
+        // Event gönderilemediği için SENT sayacı artmamalı.
+        expect(
+            metricsService.incrementOutboxEventsSent,
+        ).not.toHaveBeenCalled();
     });
 
     it('takılı kalan PROCESSING kayıtlarını kurtarmalı', async () => {
@@ -306,6 +338,14 @@ describe('OutboxWorker', () => {
                 leaseTimeoutMs: 60_000,
             }),
         );
+        // Kurtarılan iki kayıt metriğe yansıtılmalı.
+        expect(
+            metricsService.incrementOutboxEventsRecovered,
+        ).toHaveBeenCalledWith(2);
+
+        expect(
+            metricsService.incrementOutboxEventsRecovered,
+        ).toHaveBeenCalledTimes(1);
     });
 
 
@@ -434,6 +474,14 @@ describe('OutboxWorker', () => {
                 event: 'event_sent',
             }),
         );
+        // Sahiplik kaybedildiğinde işlem sayaçları artmamalı.
+        expect(
+            metricsService.incrementOutboxEventsSent,
+        ).not.toHaveBeenCalled();
+
+        expect(
+            metricsService.incrementOutboxEventsRetried,
+        ).not.toHaveBeenCalled();
     });
 
 
@@ -473,6 +521,14 @@ describe('OutboxWorker', () => {
                 stage: 'after_send',
             }),
         );
+        // Sahiplik kaybedildiğinde işlem sayaçları artmamalı.
+        expect(
+            metricsService.incrementOutboxEventsSent,
+        ).not.toHaveBeenCalled();
+
+        expect(
+            metricsService.incrementOutboxEventsRetried,
+        ).not.toHaveBeenCalled();
     });
 
 
@@ -523,6 +579,14 @@ describe('OutboxWorker', () => {
                 event: 'event_sent',
             }),
         );
+        // Sahiplik kaybedildiğinde işlem sayaçları artmamalı.
+        expect(
+            metricsService.incrementOutboxEventsSent,
+        ).not.toHaveBeenCalled();
+
+        expect(
+            metricsService.incrementOutboxEventsRetried,
+        ).not.toHaveBeenCalled();
     });
 
     it('beklenmeyen Worker hatasını loglamalı ve yeniden çalışabilmeli', async () => {
@@ -552,6 +616,70 @@ describe('OutboxWorker', () => {
         await worker.processPendingEvents();
 
         expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+    });
+
+    it('bekleyen event sayısını metriğe yansıtmalı', async () => {
+        // Veritabanında 5 bekleyen event olduğunu simüle et.
+        repository.count.mockResolvedValue(5);
+
+        await worker.processPendingEvents();
+
+        // Yalnızca PENDING kayıtlar sayılmalı.
+        expect(repository.count).toHaveBeenCalledWith({
+            where: {
+                status: OutboxStatus.PENDING,
+            },
+        });
+
+        expect(
+            metricsService.setOutboxEventsPending,
+        ).toHaveBeenCalledWith(5);
+
+        expect(
+            metricsService.setOutboxEventsPending,
+        ).toHaveBeenCalledTimes(1);
+    });
+
+    it('bekleyen event kalmadığında gauge sıfırlanmalı', async () => {
+        repository.count.mockResolvedValueOnce(5);
+
+        await worker.processPendingEvents();
+
+        // İkinci çalışmada bekleyen event kalmadığını simüle et.
+        repository.count.mockResolvedValueOnce(0);
+
+        await worker.processPendingEvents();
+
+        expect(
+            metricsService.setOutboxEventsPending,
+        ).toHaveBeenNthCalledWith(1, 5);
+
+        expect(
+            metricsService.setOutboxEventsPending,
+        ).toHaveBeenNthCalledWith(2, 0);
+    });
+
+    it('bekleyen event sayısı ölçülemezse gauge güncellenmemeli', async () => {
+        // Veritabanı sorgusunun başarısız olmasını simüle et.
+        repository.count.mockRejectedValueOnce(
+            new Error('Database connection failed'),
+        );
+
+        await worker.processPendingEvents();
+
+        // Hatalı ölçüm metriğe yansıtılmamalı.
+        expect(
+            metricsService.setOutboxEventsPending,
+        ).not.toHaveBeenCalled();
+
+        // Ölçüm hatasından sonra worker tekrar çalışabilmeli.
+        repository.count.mockResolvedValueOnce(3);
+
+        await worker.processPendingEvents();
+
+        expect(
+            metricsService.setOutboxEventsPending,
+        ).toHaveBeenCalledWith(3);
     });
 
 });
