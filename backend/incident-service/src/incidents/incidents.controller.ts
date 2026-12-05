@@ -16,6 +16,7 @@ import { UpdateIncidentStatusDto } from './dto/update-incident-status.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
+import { IncidentSource } from './entities/incident.entity';
 
 @Controller('incidents')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -27,7 +28,10 @@ export class IncidentsController {
     @Post()
     @Roles('admin', 'manager')
     create(@Body() dto: CreateIncidentDto) {
-        return this.incidentsService.create(dto);
+        return this.incidentsService.create(
+            dto,
+            IncidentSource.MANUAL,
+        );
     }
 
     @Get()

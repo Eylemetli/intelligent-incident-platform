@@ -1,7 +1,7 @@
 
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, getMetadataArgsStorage } from 'typeorm';
 import { Logger } from '@nestjs/common';
 import { OutboxWorker } from './outbox.worker';
 import {
@@ -681,5 +681,154 @@ describe('OutboxWorker', () => {
             metricsService.setOutboxEventsPending,
         ).toHaveBeenCalledWith(3);
     });
+
+    it('OutboxEvent tarih kolonları timestamptz ve mevcut özelliklerle tanımlanmalı', () => {
+        const columns = getMetadataArgsStorage().columns.filter(
+            (col) => col.target === OutboxEvent,
+        );
+
+        const byProperty = new Map(
+            columns.map((col) => [col.propertyName, col]),
+        );
+
+        expect(byProperty.get('nextAttemptAt')?.options).toEqual(
+            expect.objectContaining({
+                name: 'next_attempt_at',
+                type: 'timestamptz',
+            }),
+        );
+        expect(
+            typeof byProperty.get('nextAttemptAt')?.options.default,
+        ).toBe('function');
+
+        expect(byProperty.get('createdAt')?.options).toEqual(
+            expect.objectContaining({
+                name: 'created_at',
+                type: 'timestamptz',
+            }),
+        );
+
+        expect(byProperty.get('sentAt')?.options).toEqual(
+            expect.objectContaining({
+                name: 'sent_at',
+                type: 'timestamptz',
+                nullable: true,
+            }),
+        );
+
+        expect(byProperty.get('lockedAt')?.options).toEqual(
+            expect.objectContaining({
+                name: 'locked_at',
+                type: 'timestamptz',
+                nullable: true,
+            }),
+        );
+    });
+
+    it('event seçimi, lease yenileme ve sentAt zamanlarını mutlak Date olarak yazmalı', async () => {
+        const event = makeEvent();
+        claimQueryBuilder.getMany.mockResolvedValue([event]);
+
+        const before = Date.now();
+        await worker.processPendingEvents();
+        const after = Date.now();
+
+        const claimNowArg = claimQueryBuilder.andWhere.mock.calls.find(
+            ([query]) => query === 'event.nextAttemptAt <= :now',
+        )?.[1] as { now: Date } | undefined;
+
+        expect(claimNowArg?.now).toBeInstanceOf(Date);
+        expect(claimNowArg!.now.getTime()).toBeGreaterThanOrEqual(before);
+        expect(claimNowArg!.now.getTime()).toBeLessThanOrEqual(after);
+
+        expect(event.lockedAt).toBeInstanceOf(Date);
+        expect(event.lockedAt!.getTime()).toBeGreaterThanOrEqual(before);
+        expect(event.lockedAt!.getTime()).toBeLessThanOrEqual(after);
+
+        const renewPayload = repository.update.mock.calls[0][1] as {
+            lockedAt: Date;
+        };
+        expect(renewPayload.lockedAt).toBeInstanceOf(Date);
+        expect(renewPayload.lockedAt.getTime()).toBeGreaterThanOrEqual(before);
+        expect(renewPayload.lockedAt.getTime()).toBeLessThanOrEqual(after);
+
+        const sentPayload = repository.update.mock.calls[1][1] as {
+            sentAt: Date;
+        };
+        expect(sentPayload.sentAt).toBeInstanceOf(Date);
+        expect(sentPayload.sentAt.getTime()).toBeGreaterThanOrEqual(before);
+        expect(sentPayload.sentAt.getTime()).toBeLessThanOrEqual(after);
+    });
+
+    it('recovery sorgusu tam olarak 60 saniyelik lease timeout penceresi kullanmalı', async () => {
+        recoveryQueryBuilder.execute.mockResolvedValue({ affected: 1 });
+
+        const before = Date.now();
+        await worker.processPendingEvents();
+        const after = Date.now();
+
+        const setPayload = recoveryQueryBuilder.set.mock.calls[0][0] as {
+            nextAttemptAt: Date;
+            lockedAt: Date | null;
+            lockedBy: string | null;
+            status: OutboxStatus;
+        };
+        expect(setPayload.status).toBe(OutboxStatus.PENDING);
+        expect(setPayload.lockedAt).toBeNull();
+        expect(setPayload.lockedBy).toBeNull();
+        expect(setPayload.nextAttemptAt).toBeInstanceOf(Date);
+        expect(setPayload.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(
+            before,
+        );
+        expect(setPayload.nextAttemptAt.getTime()).toBeLessThanOrEqual(after);
+
+        const timeoutArg = recoveryQueryBuilder.andWhere.mock.calls.find(
+            ([query]) => query === 'locked_at <= :timeout',
+        )?.[1] as { timeout: Date } | undefined;
+
+        expect(timeoutArg?.timeout).toBeInstanceOf(Date);
+        expect(timeoutArg!.timeout.getTime()).toBeGreaterThanOrEqual(
+            before - 60_000,
+        );
+        expect(timeoutArg!.timeout.getTime()).toBeLessThanOrEqual(
+            after - 60_000,
+        );
+    });
+
+    it.each([
+        { initialAttempts: 0, expectedAttempts: 1, expectedDelaySeconds: 10 },
+        { initialAttempts: 1, expectedAttempts: 2, expectedDelaySeconds: 20 },
+        { initialAttempts: 2, expectedAttempts: 3, expectedDelaySeconds: 40 },
+        { initialAttempts: 4, expectedAttempts: 5, expectedDelaySeconds: 160 },
+        { initialAttempts: 5, expectedAttempts: 6, expectedDelaySeconds: 300 },
+        { initialAttempts: 10, expectedAttempts: 11, expectedDelaySeconds: 300 },
+    ])(
+        'attempts=$initialAttempts iken exponential backoff ile $expectedDelaySeconds sn sonrasını planlamalı',
+        async ({ initialAttempts, expectedAttempts, expectedDelaySeconds }) => {
+            const event = makeEvent({ attempts: initialAttempts });
+            claimQueryBuilder.getMany.mockResolvedValue([event]);
+            incidentClient.createIncident.mockRejectedValue(
+                new Error('Incident Service erişilemiyor'),
+            );
+
+            const before = Date.now();
+            await worker.processPendingEvents();
+            const after = Date.now();
+
+            const retryPayload = repository.update.mock.calls[1][1] as {
+                attempts: number;
+                nextAttemptAt: Date;
+            };
+
+            expect(retryPayload.attempts).toBe(expectedAttempts);
+            expect(retryPayload.nextAttemptAt).toBeInstanceOf(Date);
+            expect(retryPayload.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(
+                before + expectedDelaySeconds * 1000,
+            );
+            expect(retryPayload.nextAttemptAt.getTime()).toBeLessThanOrEqual(
+                after + expectedDelaySeconds * 1000,
+            );
+        },
+    );
 
 });

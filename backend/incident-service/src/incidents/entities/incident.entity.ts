@@ -20,8 +20,21 @@ export enum IncidentStatus {
     INVESTIGATING = 'investigating',
     RESOLVED = 'resolved',
 }
+export enum IncidentSource {
+    MANUAL = 'manual',
+    APPLICATION = 'application',
+    MONITORING = 'monitoring',
+}
 //Bu entity n8n otomasyonlarında ve Grafana dashboard'unda kullanacağımız olay bilgilerini saklayacak.
 @Entity('incidents')
+@Index(
+    'uq_incidents_alert_occurrence',
+    ['alertFingerprint', 'alertStartsAt'],
+    {
+        unique: true,
+        where: '"alert_fingerprint" IS NOT NULL AND "alert_starts_at" IS NOT NULL',
+    },
+)
 export class Incident {
     @PrimaryGeneratedColumn('uuid')
     id: string;
@@ -38,6 +51,39 @@ export class Incident {
         length: 100,
     })
     sourceService: string;
+    // Incident kaydinin olusturulma kaynagi.
+    @Column({
+        type: 'enum',
+        enum: IncidentSource,
+        default: IncidentSource.MANUAL,
+    })
+    source: IncidentSource;
+
+    // Prometheus alarm adi.
+    @Column({
+        name: 'alert_name',
+        type: 'varchar',
+        length: 100,
+        nullable: true,
+    })
+    alertName: string | null;
+
+    // Alertmanager tarafindan uretilen alarm kimligi.
+    @Column({
+        name: 'alert_fingerprint',
+        type: 'varchar',
+        length: 128,
+        nullable: true,
+    })
+    alertFingerprint: string | null;
+
+    // Ayni alarmin farkli olusumlarini ayirt etmek icin.
+    @Column({
+        name: 'alert_starts_at',
+        type: 'timestamptz',
+        nullable: true,
+    })
+    alertStartsAt: Date | null;
 
     @Column({
         type: 'enum',
@@ -61,15 +107,21 @@ export class Incident {
     })
     errorCode: string | null;
 
-    @CreateDateColumn({ name: 'created_at' })
+    @CreateDateColumn({
+        name: 'created_at',
+        type: 'timestamptz',
+    })
     createdAt: Date;
 
-    @UpdateDateColumn({ name: 'updated_at' })
+    @UpdateDateColumn({
+        name: 'updated_at',
+        type: 'timestamptz',
+    })
     updatedAt: Date;
 
     @Column({
         name: 'resolved_at',
-        type: 'timestamp',
+        type: 'timestamptz',
         nullable: true,
     })
     resolvedAt: Date | null;

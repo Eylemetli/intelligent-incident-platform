@@ -6,8 +6,9 @@ import {
 } from '@nestjs/common';
 
 import { IncidentsService } from './incidents.service';
-import { CreateIncidentDto } from './dto/create-incident.dto';
+import { CreateInternalIncidentDto } from './dto/create-internal-incident.dto';
 import { InternalServiceGuard } from '../auth/guards/internal-service.guard';
+import { IncidentSource } from './entities/incident.entity';
 
 @Controller('incidents/internal')
 @UseGuards(InternalServiceGuard)
@@ -17,7 +18,10 @@ export class InternalIncidentsController {
     ) { }
 
     @Post()
-    create(@Body() dto: CreateIncidentDto) {
-        return this.incidentsService.create(dto);
+    create(@Body() dto: CreateInternalIncidentDto) {
+        return this.incidentsService.create(
+            dto,
+            IncidentSource.APPLICATION,
+        );
     }
 }

@@ -18,7 +18,8 @@ import { IncidentClientService } from '../incident-client/incident-client.servic
 
 import { PaymentsService } from './payments.service';
 import { Payment, PaymentStatus } from './entities/payment.entity';
-import { DataSource } from 'typeorm';
+
+import { DataSource, getMetadataArgsStorage } from 'typeorm';
 import { MetricsService } from '../metrics/metrics.service';
 import {
   OutboxEvent,
@@ -589,10 +590,12 @@ describe('PaymentsService', () => {
 
       manager.save.mockResolvedValue({});
 
+      const before = Date.now();
       const result = await service.process(paymentId, userId, {
         result: PaymentProcessResult.FAILED,
         failureReason: 'Test ödeme hatası',
       });
+      const after = Date.now();
 
       expect(result.status).toBe(PaymentStatus.FAILED);
 
@@ -604,7 +607,19 @@ describe('PaymentsService', () => {
           aggregateId: paymentId,
           status: OutboxStatus.PENDING,
           attempts: 0,
+          nextAttemptAt: expect.any(Date),
+          sentAt: null,
         }),
+      );
+
+      const createdOutbox = manager.create.mock.calls[0][1] as {
+        nextAttemptAt: Date;
+      };
+      expect(createdOutbox.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(
+        before,
+      );
+      expect(createdOutbox.nextAttemptAt.getTime()).toBeLessThanOrEqual(
+        after,
       );
 
       // Outbox event kaydedilmiş olmalı.
@@ -690,5 +705,29 @@ describe('PaymentsService', () => {
     expect(
       metricsService.incrementOutboxEventsCreated,
     ).not.toHaveBeenCalled();
+  });
+
+  it('Payment tarih kolonları timestamptz olarak tanımlanmalı', () => {
+    const columns = getMetadataArgsStorage().columns.filter(
+      (col) => col.target === Payment,
+    );
+
+    const byProperty = new Map(
+      columns.map((col) => [col.propertyName, col]),
+    );
+
+    expect(byProperty.get('createdAt')?.options).toEqual(
+      expect.objectContaining({
+        name: 'created_at',
+        type: 'timestamptz',
+      }),
+    );
+
+    expect(byProperty.get('updatedAt')?.options).toEqual(
+      expect.objectContaining({
+        name: 'updated_at',
+        type: 'timestamptz',
+      }),
+    );
   });
 });

@@ -7,6 +7,7 @@ import { InternalIncidentsController } from './internal-incidents.controller';
 import { IncidentsService } from './incidents.service';
 import { AuthModule } from '../auth/auth.module';
 import { InternalServiceGuard } from '../auth/guards/internal-service.guard';
+import { MonitoringAlertsController } from './monitoring-alerts.controller';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { InternalServiceGuard } from '../auth/guards/internal-service.guard';
   controllers: [
     IncidentsController,
     InternalIncidentsController,
+    MonitoringAlertsController,
   ],
   providers: [
     IncidentsService,

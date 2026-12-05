@@ -56,26 +56,27 @@ export class OutboxEvent {
 
     @Column({
         name: 'next_attempt_at',
-        type: 'timestamp',
+        type: 'timestamptz',
         default: () => 'CURRENT_TIMESTAMP',
     })
     nextAttemptAt: Date;
 
     @CreateDateColumn({
         name: 'created_at',
+        type: 'timestamptz',
     })
     createdAt: Date;
 
     @Column({
         name: 'sent_at',
-        type: 'timestamp',
+        type: 'timestamptz',
         nullable: true,
     })
     sentAt: Date | null;
 
     @Column({
         name: 'locked_at',
-        type: 'timestamp',
+        type: 'timestamptz',
         nullable: true,
     })
     lockedAt: Date | null;

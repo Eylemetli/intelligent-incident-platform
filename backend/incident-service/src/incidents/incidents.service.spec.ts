@@ -3,6 +3,7 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import {
     ConflictException,
     NotFoundException,
+    BadRequestException,
 } from '@nestjs/common';
 
 import { IncidentsService } from './incidents.service';
@@ -10,16 +11,29 @@ import {
     Incident,
     IncidentSeverity,
     IncidentStatus,
+    IncidentSource,
 } from './entities/incident.entity';
+import { QueryFailedError } from 'typeorm';
+import { MonitoringAlertDto } from './dto/monitoring-alert.dto';
+import { MonitoringAlertStatus } from './enums/monitoring-alert-status.enum';
 
 describe('IncidentsService', () => {
     let service: IncidentsService;
+
+    const queryBuilder = {
+        update: jest.fn(),
+        set: jest.fn(),
+        where: jest.fn(),
+        andWhere: jest.fn(),
+        execute: jest.fn(),
+    };
 
     const repository = {
         create: jest.fn(),
         save: jest.fn(),
         find: jest.fn(),
         findOne: jest.fn(),
+        createQueryBuilder: jest.fn(),
     };
 
     const makeIncident = (
@@ -30,6 +44,10 @@ describe('IncidentsService', () => {
             title: 'Payment Service Hatası',
             description: 'Ödeme başarısız oldu',
             sourceService: 'payment-service',
+            source: IncidentSource.MANUAL,
+            alertName: null,
+            alertFingerprint: null,
+            alertStartsAt: null,
             severity: IncidentSeverity.HIGH,
             status: IncidentStatus.OPEN,
             errorCode: 'PAYMENT_FAILED',
@@ -40,8 +58,34 @@ describe('IncidentsService', () => {
             ...overrides,
         }) as Incident;
 
+    const makeMonitoringAlert = (
+        overrides: Partial<MonitoringAlertDto> = {},
+    ): MonitoringAlertDto => ({
+        alertName: 'ServiceDown',
+        fingerprint: 'b7c91d4e56f209a1',
+        status: MonitoringAlertStatus.FIRING,
+        sourceService: 'payment-service',
+        severity: IncidentSeverity.CRITICAL,
+        title: 'Payment Service Down',
+        description: 'Payment Service is unreachable.',
+        startsAt: '2026-12-05T15:00:00Z',
+        ...overrides,
+    });
+
     beforeEach(async () => {
         jest.resetAllMocks();
+
+        // QueryBuilder zincirleme metotlarini taklit et.
+        repository.createQueryBuilder.mockReturnValue(queryBuilder);
+
+        queryBuilder.update.mockReturnThis();
+        queryBuilder.set.mockReturnThis();
+        queryBuilder.where.mockReturnThis();
+        queryBuilder.andWhere.mockReturnThis();
+
+        queryBuilder.execute.mockResolvedValue({
+            affected: 1,
+        });
 
         const module: TestingModule =
             await Test.createTestingModule({
@@ -85,6 +129,10 @@ describe('IncidentsService', () => {
                 errorCode: 'PAYMENT_FAILED',
                 resolvedAt: null,
                 eventId: null,
+                source: IncidentSource.MANUAL,
+                alertName: null,
+                alertFingerprint: null,
+                alertStartsAt: null,
             });
 
             expect(repository.save).toHaveBeenCalledWith(
@@ -135,7 +183,7 @@ describe('IncidentsService', () => {
                 description: 'Ödeme başarısız',
                 sourceService: 'payment-service',
                 severity: IncidentSeverity.HIGH,
-            });
+            }, IncidentSource.APPLICATION);
 
             expect(result).toEqual(existingIncident);
             expect(repository.create).not.toHaveBeenCalled();
@@ -224,13 +272,18 @@ describe('IncidentsService', () => {
     });
 
     describe('updateStatus', () => {
+
         it('incident investigating durumuna geçmeli', async () => {
             const incident = makeIncident();
 
-            repository.findOne.mockResolvedValue(incident);
-            repository.save.mockImplementation(
-                async (value: Incident) => value,
-            );
+            const updatedIncident = makeIncident({
+                status: IncidentStatus.INVESTIGATING,
+            });
+
+            // Ilk okuma eski, ikinci okuma guncel kaydi dondurur.
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(updatedIncident);
 
             const result = await service.updateStatus(
                 'incident-123',
@@ -244,15 +297,27 @@ describe('IncidentsService', () => {
             );
 
             expect(result.resolvedAt).toBeNull();
+
+            expect(queryBuilder.set).toHaveBeenCalledWith({
+                status: IncidentStatus.INVESTIGATING,
+                resolvedAt: null,
+            });
+
+            expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
+            expect(repository.save).not.toHaveBeenCalled();
         });
 
         it('incident resolved durumuna geçmeli', async () => {
             const incident = makeIncident();
 
-            repository.findOne.mockResolvedValue(incident);
-            repository.save.mockImplementation(
-                async (value: Incident) => value,
-            );
+            const updatedIncident = makeIncident({
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: new Date(),
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(updatedIncident);
 
             const result = await service.updateStatus(
                 'incident-123',
@@ -261,11 +326,25 @@ describe('IncidentsService', () => {
                 },
             );
 
-            expect(result.status).toBe(
-                IncidentStatus.RESOLVED,
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(result.resolvedAt).toBeInstanceOf(Date);
+
+            expect(queryBuilder.set).toHaveBeenCalledWith({
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: expect.any(Date),
+            });
+
+            expect(queryBuilder.where).toHaveBeenCalledWith(
+                'id = :id',
+                { id: 'incident-123' },
             );
 
-            expect(result.resolvedAt).toBeInstanceOf(Date);
+            expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+                'status != :status',
+                { status: IncidentStatus.RESOLVED },
+            );
+
+            expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
         });
 
         it('resolved incident yeniden açılamamalı', async () => {
@@ -282,6 +361,9 @@ describe('IncidentsService', () => {
                 }),
             ).rejects.toThrow(ConflictException);
 
+            expect(repository.createQueryBuilder)
+                .not.toHaveBeenCalled();
+
             expect(repository.save).not.toHaveBeenCalled();
         });
 
@@ -296,9 +378,6 @@ describe('IncidentsService', () => {
             });
 
             repository.findOne.mockResolvedValue(incident);
-            repository.save.mockImplementation(
-                async (value: Incident) => value,
-            );
 
             const result = await service.updateStatus(
                 'incident-123',
@@ -308,6 +387,11 @@ describe('IncidentsService', () => {
             );
 
             expect(result.resolvedAt).toBe(resolvedDate);
+
+            expect(repository.createQueryBuilder)
+                .not.toHaveBeenCalled();
+
+            expect(repository.save).not.toHaveBeenCalled();
         });
 
         it('incident bulunamazsa 404 dönmeli', async () => {
@@ -318,6 +402,682 @@ describe('IncidentsService', () => {
                     status: IncidentStatus.RESOLVED,
                 }),
             ).rejects.toThrow(NotFoundException);
+
+            expect(repository.createQueryBuilder)
+                .not.toHaveBeenCalled();
+        });
+
+        it('eşzamanlı çözülme sırasında incident yeniden açılamamalı', async () => {
+            const incident = makeIncident();
+
+            const resolvedIncident = makeIncident({
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: new Date(),
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(resolvedIncident);
+
+            // Baska bir istek kaydi cozumledigi icin UPDATE yapilamaz.
+            queryBuilder.execute.mockResolvedValueOnce({
+                affected: 0,
+            });
+
+            await expect(
+                service.updateStatus('incident-123', {
+                    status: IncidentStatus.INVESTIGATING,
+                }),
+            ).rejects.toThrow(ConflictException);
+
+            expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+                'status != :status',
+                { status: IncidentStatus.RESOLVED },
+            );
+
+            expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('eşzamanlı çözülme isteklerinde ilk çözülme tarihi korunmalı', async () => {
+            const incident = makeIncident();
+
+            const firstResolvedDate = new Date(
+                '2026-12-05T15:10:00Z',
+            );
+
+            const resolvedIncident = makeIncident({
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: firstResolvedDate,
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(resolvedIncident);
+
+            // Ilk istek kaydi zaten cozumlemis.
+            queryBuilder.execute.mockResolvedValueOnce({
+                affected: 0,
+            });
+
+            const result = await service.updateStatus(
+                'incident-123',
+                {
+                    status: IncidentStatus.RESOLVED,
+                },
+            );
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(result.resolvedAt).toEqual(firstResolvedDate);
+
+            expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+    });
+    describe('processMonitoringAlert - firing', () => {
+
+        it('yeni firing alarmı open incident oluşturmalı', async () => {
+            const dto = makeMonitoringAlert();
+
+            const incident = makeIncident({
+                title: dto.title,
+                description: dto.description,
+                source: IncidentSource.MONITORING,
+                sourceService: dto.sourceService,
+                severity: dto.severity,
+                alertName: dto.alertName,
+                alertFingerprint: dto.fingerprint,
+                alertStartsAt: new Date(dto.startsAt),
+                errorCode: dto.alertName,
+            });
+
+            // Daha once bu alarma ait kayit bulunmuyor.
+            repository.findOne.mockResolvedValue(null);
+            repository.create.mockReturnValue(incident);
+            repository.save.mockResolvedValue(incident);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result.status).toBe(IncidentStatus.OPEN);
+            expect(result.source).toBe(IncidentSource.MONITORING);
+            expect(result.resolvedAt).toBeNull();
+
+            expect(repository.create).toHaveBeenCalledWith({
+                title: dto.title,
+                description: dto.description,
+                sourceService: dto.sourceService,
+                source: IncidentSource.MONITORING,
+                severity: dto.severity,
+                status: IncidentStatus.OPEN,
+                errorCode: dto.alertName,
+                eventId: null,
+                resolvedAt: null,
+                alertName: dto.alertName,
+                alertFingerprint: dto.fingerprint,
+                alertStartsAt: new Date(dto.startsAt),
+            });
+
+            expect(repository.save).toHaveBeenCalledTimes(1);
+        });
+
+        it('aynı firing alarmı tekrar gelirse mevcut incident dönmeli', async () => {
+            const dto = makeMonitoringAlert();
+
+            const existingIncident = makeIncident({
+                source: IncidentSource.MONITORING,
+                alertFingerprint: dto.fingerprint,
+                alertStartsAt: new Date(dto.startsAt),
+            });
+
+            repository.findOne.mockResolvedValue(existingIncident);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result).toEqual(existingIncident);
+
+            expect(repository.findOne).toHaveBeenCalledWith({
+                where: {
+                    alertFingerprint: dto.fingerprint,
+                    alertStartsAt: new Date(dto.startsAt),
+                },
+            });
+
+            expect(repository.create).not.toHaveBeenCalled();
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('resolved incident firing bildirimiyle yeniden açılmamalı', async () => {
+            const dto = makeMonitoringAlert();
+
+            const resolvedDate = new Date(
+                '2026-12-05T15:10:00Z',
+            );
+
+            const existingIncident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.RESOLVED,
+                alertFingerprint: dto.fingerprint,
+                alertStartsAt: new Date(dto.startsAt),
+                resolvedAt: resolvedDate,
+            });
+
+            repository.findOne.mockResolvedValue(existingIncident);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(result.resolvedAt).toEqual(resolvedDate);
+
+            expect(repository.create).not.toHaveBeenCalled();
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('eşzamanlı firing bildirimlerinde mevcut incident dönmeli', async () => {
+            const dto = makeMonitoringAlert();
+
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+                alertFingerprint: dto.fingerprint,
+                alertStartsAt: new Date(dto.startsAt),
+            });
+
+            // Ilk okumada kayit yok, ikinci okumada diger istegin kaydi var.
+            repository.findOne
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce(incident);
+
+            repository.create.mockReturnValue(incident);
+
+            const duplicateError = new QueryFailedError(
+                'INSERT INTO incidents',
+                [],
+                Object.assign(new Error('Duplicate key'), {
+                    code: '23505',
+                    constraint: 'uq_incidents_alert_occurrence',
+                }),
+            );
+
+            repository.save.mockRejectedValueOnce(duplicateError);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result).toEqual(incident);
+            expect(repository.findOne).toHaveBeenCalledTimes(2);
+            expect(repository.save).toHaveBeenCalledTimes(1);
+        });
+
+        it('beklenmeyen veritabanı hatası yeniden fırlatılmalı', async () => {
+            const dto = makeMonitoringAlert();
+            const incident = makeIncident();
+
+            repository.findOne.mockResolvedValue(null);
+            repository.create.mockReturnValue(incident);
+
+            const databaseError = new Error(
+                'Database connection failed',
+            );
+
+            repository.save.mockRejectedValue(databaseError);
+
+            await expect(
+                service.processMonitoringAlert(dto),
+            ).rejects.toThrow(databaseError);
+
+            expect(repository.findOne).toHaveBeenCalledTimes(1);
+        });
+    });
+    describe('processMonitoringAlert - resolved', () => {
+
+        const makeResolvedAlert = (
+            overrides: Partial<MonitoringAlertDto> = {},
+        ): MonitoringAlertDto =>
+            makeMonitoringAlert({
+                status: MonitoringAlertStatus.RESOLVED,
+                endsAt: '2026-12-05T15:10:00Z',
+                ...overrides,
+            });
+
+        it('open incident resolved durumuna geçmeli', async () => {
+            const dto = makeResolvedAlert();
+            const endsAt = new Date(dto.endsAt!);
+
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.OPEN,
+            });
+
+            const resolvedIncident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: endsAt,
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(resolvedIncident);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(result.resolvedAt).toEqual(endsAt);
+
+            expect(queryBuilder.set).toHaveBeenCalledWith({
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: endsAt,
+            });
+
+            expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+                'status != :status',
+                { status: IncidentStatus.RESOLVED },
+            );
+
+            expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('investigating incident resolved durumuna geçmeli', async () => {
+            const dto = makeResolvedAlert();
+
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.INVESTIGATING,
+            });
+
+            const resolvedIncident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: new Date(dto.endsAt!),
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(resolvedIncident);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(result.resolvedAt).toEqual(new Date(dto.endsAt!));
+
+            expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
+        });
+
+        it('tekrarlanan resolved bildirimi çözülme tarihini değiştirmemeli', async () => {
+            const firstResolvedDate = new Date(
+                '2026-12-05T15:10:00Z',
+            );
+
+            const dto = makeResolvedAlert({
+                endsAt: '2026-12-05T15:20:00Z',
+            });
+
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: firstResolvedDate,
+            });
+
+            repository.findOne.mockResolvedValue(incident);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result.resolvedAt).toEqual(firstResolvedDate);
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+
+            // Cozumlenmis kayit tekrar guncellenmemeli.
+            expect(repository.createQueryBuilder)
+                .not.toHaveBeenCalled();
+
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('firing öncesinde resolved gelirse resolved incident oluşturmalı', async () => {
+            const dto = makeResolvedAlert();
+
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: new Date(dto.endsAt!),
+                alertName: dto.alertName,
+                alertFingerprint: dto.fingerprint,
+                alertStartsAt: new Date(dto.startsAt),
+            });
+
+            repository.findOne.mockResolvedValue(null);
+            repository.create.mockReturnValue(incident);
+            repository.save.mockResolvedValue(incident);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(result.resolvedAt).toEqual(new Date(dto.endsAt!));
+
+            expect(repository.create).toHaveBeenCalledWith({
+                title: dto.title,
+                description: dto.description,
+                sourceService: dto.sourceService,
+                source: IncidentSource.MONITORING,
+                severity: dto.severity,
+                status: IncidentStatus.RESOLVED,
+                errorCode: dto.alertName,
+                eventId: null,
+                resolvedAt: new Date(dto.endsAt!),
+                alertName: dto.alertName,
+                alertFingerprint: dto.fingerprint,
+                alertStartsAt: new Date(dto.startsAt),
+            });
+
+            expect(repository.save).toHaveBeenCalledTimes(1);
+        });
+
+        it('eşzamanlı resolved bildirimlerinde ilk çözülme tarihi korunmalı', async () => {
+            const dto = makeResolvedAlert({
+                endsAt: '2026-12-05T15:20:00Z',
+            });
+
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.OPEN,
+            });
+
+            const firstResolvedDate = new Date(
+                '2026-12-05T15:10:00Z',
+            );
+
+            const resolvedIncident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: firstResolvedDate,
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(resolvedIncident);
+
+            // Diger istek kaydi daha once cozumlemis.
+            queryBuilder.execute.mockResolvedValueOnce({
+                affected: 0,
+            });
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(result.resolvedAt).toEqual(firstResolvedDate);
+
+            expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('eşzamanlı firing kaydı oluşursa mevcut incident çözümlenmeli', async () => {
+            const dto = makeResolvedAlert();
+
+            const existingIncident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.OPEN,
+                alertFingerprint: dto.fingerprint,
+                alertStartsAt: new Date(dto.startsAt),
+            });
+
+            const resolvedIncident = makeIncident({
+                ...existingIncident,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: new Date(dto.endsAt!),
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce(existingIncident)
+                .mockResolvedValueOnce(resolvedIncident);
+
+            repository.create.mockReturnValue(resolvedIncident);
+
+            const duplicateError = new QueryFailedError(
+                'INSERT INTO incidents',
+                [],
+                Object.assign(new Error('Duplicate key'), {
+                    code: '23505',
+                    constraint: 'uq_incidents_alert_occurrence',
+                }),
+            );
+
+            repository.save.mockRejectedValueOnce(duplicateError);
+
+            const result = await service.processMonitoringAlert(dto);
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(result.resolvedAt).toEqual(new Date(dto.endsAt!));
+
+            expect(repository.findOne).toHaveBeenCalledTimes(3);
+            expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
+            expect(repository.save).toHaveBeenCalledTimes(1);
+        });
+
+        it('endsAt gönderilmezse BadRequestException dönmeli', async () => {
+            const dto = makeResolvedAlert({
+                endsAt: undefined,
+            });
+
+            await expect(
+                service.processMonitoringAlert(dto),
+            ).rejects.toThrow(BadRequestException);
+
+            expect(repository.findOne).not.toHaveBeenCalled();
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('endsAt startsAt değerinden önceyse hata dönmeli', async () => {
+            const dto = makeResolvedAlert({
+                startsAt: '2026-12-05T15:00:00Z',
+                endsAt: '2026-12-05T14:50:00Z',
+            });
+
+            await expect(
+                service.processMonitoringAlert(dto),
+            ).rejects.toThrow(BadRequestException);
+
+            expect(repository.findOne).not.toHaveBeenCalled();
+        });
+
+        it('geçersiz startsAt değeri reddedilmeli', async () => {
+            const dto = makeResolvedAlert({
+                startsAt: 'invalid-date',
+            });
+
+            await expect(
+                service.processMonitoringAlert(dto),
+            ).rejects.toThrow(BadRequestException);
+
+            expect(repository.findOne).not.toHaveBeenCalled();
+        });
+
+        it('geçersiz endsAt değeri reddedilmeli', async () => {
+            const dto = makeResolvedAlert({
+                endsAt: 'invalid-date',
+            });
+
+            await expect(
+                service.processMonitoringAlert(dto),
+            ).rejects.toThrow(BadRequestException);
+
+            expect(repository.findOne).not.toHaveBeenCalled();
+        });
+    });
+    describe('create - source and idempotency', () => {
+
+        const eventId = '550e8400-e29b-41d4-a716-446655440099';
+
+        const makeApplicationDto = () => ({
+            title: 'Payment Error',
+            description: 'Payment processing failed.',
+            sourceService: 'payment-service',
+            severity: IncidentSeverity.HIGH,
+            eventId,
+        });
+
+        it('manuel incident eventId kullanamamalı', async () => {
+            const dto = makeApplicationDto();
+
+            const incident = makeIncident({
+                source: IncidentSource.MANUAL,
+                eventId: null,
+            });
+
+            repository.create.mockReturnValue(incident);
+            repository.save.mockResolvedValue(incident);
+
+            const result = await service.create(
+                dto,
+                IncidentSource.MANUAL,
+            );
+
+            expect(result.source).toBe(IncidentSource.MANUAL);
+            expect(result.eventId).toBeNull();
+
+            expect(repository.create).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    source: IncidentSource.MANUAL,
+                    eventId: null,
+                }),
+            );
+
+            // Manuel kayit icin eventId sorgusu yapilmamali.
+            expect(repository.findOne).not.toHaveBeenCalled();
+        });
+
+        it('application incident eventId olmadan oluşturulamamalı', async () => {
+            const dto = {
+                title: 'Payment Error',
+                description: 'Payment processing failed.',
+                sourceService: 'payment-service',
+                severity: IncidentSeverity.HIGH,
+            };
+
+            await expect(
+                service.create(dto, IncidentSource.APPLICATION),
+            ).rejects.toThrow(BadRequestException);
+
+            expect(repository.findOne).not.toHaveBeenCalled();
+            expect(repository.create).not.toHaveBeenCalled();
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('application incident doğru kaynakla oluşturulmalı', async () => {
+            const dto = makeApplicationDto();
+
+            const incident = makeIncident({
+                source: IncidentSource.APPLICATION,
+                eventId,
+            });
+
+            repository.findOne.mockResolvedValue(null);
+            repository.create.mockReturnValue(incident);
+            repository.save.mockResolvedValue(incident);
+
+            const result = await service.create(
+                dto,
+                IncidentSource.APPLICATION,
+            );
+
+            expect(result.source).toBe(
+                IncidentSource.APPLICATION,
+            );
+
+            expect(result.eventId).toBe(eventId);
+
+            expect(repository.findOne).toHaveBeenCalledWith({
+                where: { eventId },
+            });
+
+            expect(repository.create).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    source: IncidentSource.APPLICATION,
+                    eventId,
+                    alertName: null,
+                    alertFingerprint: null,
+                    alertStartsAt: null,
+                }),
+            );
+
+            expect(repository.save).toHaveBeenCalledTimes(1);
+        });
+
+        it('eşzamanlı eventId çakışmasında mevcut incident dönmeli', async () => {
+            const dto = makeApplicationDto();
+
+            const existingIncident = makeIncident({
+                source: IncidentSource.APPLICATION,
+                eventId,
+            });
+
+            // Diger istek ayni eventId ile kayit olusturmus.
+            repository.findOne
+                .mockResolvedValueOnce(null)
+                .mockResolvedValueOnce(existingIncident);
+
+            repository.create.mockReturnValue(existingIncident);
+
+            const duplicateError = new QueryFailedError(
+                'INSERT INTO incidents',
+                [],
+                Object.assign(new Error('Duplicate key'), {
+                    code: '23505',
+                    constraint: 'uq_incidents_event_id',
+                }),
+            );
+
+            repository.save.mockRejectedValueOnce(duplicateError);
+
+            const result = await service.create(
+                dto,
+                IncidentSource.APPLICATION,
+            );
+
+            expect(result).toEqual(existingIncident);
+            expect(repository.findOne).toHaveBeenCalledTimes(2);
+            expect(repository.save).toHaveBeenCalledTimes(1);
+        });
+
+        it('farklı unique constraint hatası gizlenmemeli', async () => {
+            const dto = makeApplicationDto();
+
+            repository.findOne.mockResolvedValue(null);
+            repository.create.mockReturnValue(makeIncident());
+
+            const duplicateError = new QueryFailedError(
+                'INSERT INTO incidents',
+                [],
+                Object.assign(new Error('Duplicate key'), {
+                    code: '23505',
+                    constraint: 'another_unique_constraint',
+                }),
+            );
+
+            repository.save.mockRejectedValueOnce(duplicateError);
+
+            // Yalnizca eventId constraint hatasi yonetilmeli.
+            await expect(
+                service.create(dto, IncidentSource.APPLICATION),
+            ).rejects.toBe(duplicateError);
+
+            expect(repository.findOne).toHaveBeenCalledTimes(1);
+        });
+
+        it('beklenmeyen veritabanı hatası gizlenmemeli', async () => {
+            const dto = makeApplicationDto();
+
+            repository.findOne.mockResolvedValue(null);
+            repository.create.mockReturnValue(makeIncident());
+
+            const databaseError = new Error(
+                'Database connection failed',
+            );
+
+            repository.save.mockRejectedValueOnce(databaseError);
+
+            await expect(
+                service.create(dto, IncidentSource.APPLICATION),
+            ).rejects.toBe(databaseError);
+
+            expect(repository.findOne).toHaveBeenCalledTimes(1);
         });
     });
 });
