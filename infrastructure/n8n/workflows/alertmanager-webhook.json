@@ -1,0 +1,330 @@
+{
+  "name": "Incident Automation - Alertmanager Webhook",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alertmanager",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        -816,
+        0
+      ],
+      "id": "862b38e8-d278-4155-a429-5686aa124f6a",
+      "name": "Webhook",
+      "webhookId": "63100a14-4586-41eb-b884-fc73299bae77",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "0RG0VMaTWkJWedBz",
+          "name": "Alertmanager Webhook Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  success: true,\n  message: \"All alerts processed successfully\",\n  total: $json.total,\n  succeeded: $json.succeeded,\n  failed: $json.failed,\n  results: $json.results\n} }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        240,
+        -112
+      ],
+      "id": "c3a5dfe4-4c63-44da-86e7-8d13c7dbdea2",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $input.first().json.body;\nconst errors = [];\n\n// Backend DTO alan sınırları.\nconst fieldLimits = {\n  alertName: 100,\n  service: 100,\n  fingerprint: 128,\n  summary: 200,\n  description: 5000\n};\n\nfunction isValidDate(value) {\n  return (\n    typeof value === 'string' &&\n    /^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?(?:Z|[+-]\\d{2}:\\d{2})$/.test(value) &&\n    !Number.isNaN(Date.parse(value))\n  );\n}\n\n// Alarm listesini doğrula.\nif (!body || !Array.isArray(body.alerts) || body.alerts.length === 0) {\n  errors.push('Alerts must be a non-empty array.');\n} else {\n  body.alerts.forEach((alert, index) => {\n    if (!alert || typeof alert !== 'object' || Array.isArray(alert)) {\n      errors.push(`Alert ${index}: Invalid alert object.`);\n      return;\n    }\n\n    if (!['firing', 'resolved'].includes(alert.status)) {\n      errors.push(`Alert ${index}: Invalid status.`);\n    }\n\n    const requiredFields = {\n      alertName: alert.labels?.alertname,\n      service: alert.labels?.service,\n      fingerprint: alert.fingerprint,\n      summary: alert.annotations?.summary,\n      description: alert.annotations?.description\n    };\n\n    // Zorunlu alanları ve uzunluklarını kontrol et.\n    for (const [field, value] of Object.entries(requiredFields)) {\n      if (typeof value !== 'string' || !value.trim()) {\n        errors.push(`Alert ${index}: ${field} is required.`);\n      } else if (value.trim().length > fieldLimits[field]) {\n        errors.push(\n          `Alert ${index}: ${field} exceeds ${fieldLimits[field]} characters.`\n        );\n      }\n    }\n\n    if (!['low', 'medium', 'high', 'critical'].includes(alert.labels?.severity)) {\n      errors.push(`Alert ${index}: Invalid severity.`);\n    }\n\n    // Tarihlerin formatını ve zaman sıralamasını kontrol et.\n    if (!isValidDate(alert.startsAt)) {\n      errors.push(`Alert ${index}: Invalid startsAt.`);\n    }\n\n    if (alert.status === 'resolved') {\n      if (\n        !isValidDate(alert.endsAt) ||\n        Date.parse(alert.endsAt) < Date.parse(alert.startsAt)\n      ) {\n        errors.push(`Alert ${index}: Invalid endsAt.`);\n      }\n    }\n  });\n}\n\nreturn [{\n  json: {\n    valid: errors.length === 0,\n    errors,\n    alerts: Array.isArray(body?.alerts) ? body.alerts : []\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -640,
+        0
+      ],
+      "id": "276107fa-4c9d-4f06-9c03-56bb3aee14c0",
+      "name": "Validate Alert Payload"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "f89db9bd-2324-4183-9003-c1f4acd0ccfa",
+              "leftValue": "={{ $json.valid }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        -464,
+        0
+      ],
+      "id": "843a4d13-3243-4848-b31a-ef1741d0c18a",
+      "name": "Is Payload Valid"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  success: false,\n  message: \"Invalid alert payload\",\n  errors: $json.errors\n} }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        -320,
+        144
+      ],
+      "id": "c4388c0b-d42a-4f42-aa84-18c307d9b635",
+      "name": "Respond to Webhook1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const alerts = $input.first().json.alerts;\n\n// Her alarmı Incident Service DTO formatına dönüştür.\nreturn alerts.map(alert => {\n  const normalizedAlert = {\n    alertName: alert.labels.alertname.trim(),\n    fingerprint: alert.fingerprint.trim(),\n    status: alert.status,\n    sourceService: alert.labels.service.trim(),\n    severity: alert.labels.severity,\n    title: alert.annotations.summary.trim(),\n    description: alert.annotations.description.trim(),\n    startsAt: new Date(alert.startsAt).toISOString()\n  };\n\n  // Bitiş zamanı yalnızca resolved alarmlarda gönderilir.\n  if (alert.status === 'resolved') {\n    normalizedAlert.endsAt =\n      new Date(alert.endsAt).toISOString();\n  }\n\n  return {\n    json: normalizedAlert\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -352,
+        -176
+      ],
+      "id": "e9f3f4d5-1542-4ae2-82c3-3cdf2903ae06",
+      "name": "Normalize Alerts"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3004/incidents/alerts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 5000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -160,
+        -176
+      ],
+      "id": "be4c1bdb-62a5-464c-8cb5-ec5deab90b45",
+      "name": "Send Alert to Incident Service",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TN7cWQizoGdg6bYc",
+          "name": "Incident Service Internal Auth"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const responses = $input.all();\n\n// Her alarmın HTTP sonucunu değerlendir.\nconst results = responses.map(item => {\n  const response = item.json;\n  const statusCode = Number(response.statusCode || 0);\n\n  const success =\n    !response.error &&\n    statusCode >= 200 &&\n    statusCode < 300;\n\n  return {\n    success,\n    statusCode,\n    incidentId: success ? response.body?.id : null\n  };\n});\n\nconst succeeded = results.filter(r => r.success).length;\nconst failed = results.length - succeeded;\n\n// Tüm alarm sonuçlarını tek bir webhook yanıtında birleştir.\nreturn [{\n  json: {\n    success: failed === 0,\n    total: results.length,\n    succeeded,\n    failed,\n    results\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        16,
+        -176
+      ],
+      "id": "dc89d2f6-dc3d-46e3-8eb0-e48cbd527717",
+      "name": "Evaluate Incident Responses"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "93d78854-6d96-4081-9292-53cc602ca934",
+              "leftValue": "={{ $json.success }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        128,
+        32
+      ],
+      "id": "e5322764-1edf-4be3-ad64-2a3b4d01e736",
+      "name": "Are All Alerts Processed"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  success: false,\n  message: \"Incident Service failed to process all alerts\",\n  total: $json.total,\n  succeeded: $json.succeeded,\n  failed: $json.failed,\n  results: $json.results\n} }}",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        240,
+        144
+      ],
+      "id": "5d19061e-e252-4ba3-992f-174f02931574",
+      "name": "Incident Service Error Response"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate Alert Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Alert Payload": {
+      "main": [
+        [
+          {
+            "node": "Is Payload Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Payload Valid": {
+      "main": [
+        [
+          {
+            "node": "Normalize Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Alerts": {
+      "main": [
+        [
+          {
+            "node": "Send Alert to Incident Service",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Alert to Incident Service": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Incident Responses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Incident Responses": {
+      "main": [
+        [
+          {
+            "node": "Are All Alerts Processed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Are All Alerts Processed": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Incident Service Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "d9ddc9d0-386b-4bc5-83ff-1b41236fd7ca",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "c69370ee105969cfed9e83e7919ff1eb9b4815d3f2daa1d7617f67a842644d35"
+  },
+  "nodeGroups": [],
+  "id": "HNo9F7J4hvcBTCrp",
+  "tags": []
+}
