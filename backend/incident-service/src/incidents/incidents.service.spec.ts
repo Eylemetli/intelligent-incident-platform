@@ -1283,5 +1283,50 @@ describe('IncidentsService', () => {
                     entityManager,
                 );
         });
+
+        it('resolveMonitoringIncident ve updateStatus sonrası kayıt bulunamazsa NotFoundException fırlatmalı, beklenmeyen createResolvedIncident hatası iletilmeli', async () => {
+            const openIncident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.OPEN,
+            });
+            repository.findOne
+                .mockResolvedValueOnce(openIncident)
+                .mockResolvedValueOnce(null);
+
+            await expect(
+                service.processMonitoringAlert(
+                    makeMonitoringAlert({
+                        status: MonitoringAlertStatus.RESOLVED,
+                        endsAt: '2026-12-05T15:10:00Z',
+                    }),
+                ),
+            ).rejects.toThrow(NotFoundException);
+
+            // updateStatus transaction içinde kayıt bulunamazsa NotFoundException fırlatmalı.
+            repository.findOne
+                .mockResolvedValueOnce(openIncident)
+                .mockResolvedValueOnce(null);
+
+            await expect(
+                service.updateStatus(openIncident.id, {
+                    status: IncidentStatus.RESOLVED,
+                }),
+            ).rejects.toThrow(NotFoundException);
+
+            // createResolvedIncident beklenmeyen DB hatasını iletmeli.
+            repository.findOne.mockResolvedValueOnce(null);
+            repository.create.mockReturnValue(openIncident);
+            const unexpectedError = new Error('Unexpected save error');
+            repository.save.mockRejectedValueOnce(unexpectedError);
+
+            await expect(
+                service.processMonitoringAlert(
+                    makeMonitoringAlert({
+                        status: MonitoringAlertStatus.RESOLVED,
+                        endsAt: '2026-12-05T15:10:00Z',
+                    }),
+                ),
+            ).rejects.toBe(unexpectedError);
+        });
     });
 });

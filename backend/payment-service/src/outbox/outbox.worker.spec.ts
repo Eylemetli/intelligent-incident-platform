@@ -682,6 +682,36 @@ describe('OutboxWorker', () => {
         ).toHaveBeenCalledWith(3);
     });
 
+    it('bekleyen event sayımı non-Error fırlatırsa UnknownError loglamalı ve worker kilitli kalmamalı', async () => {
+        repository.count.mockRejectedValueOnce('string-count-error');
+
+        await worker.processPendingEvents();
+
+        expect(warnSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'pending_metrics_update_failed',
+                errorType: 'UnknownError',
+            }),
+        );
+
+        repository.count.mockResolvedValueOnce(1);
+        await worker.processPendingEvents();
+        expect(metricsService.setOutboxEventsPending).toHaveBeenCalledWith(1);
+    });
+
+    it('worker gövdesi non-Error fırlatırsa UnknownError loglamalı', async () => {
+        recoveryQueryBuilder.execute.mockRejectedValueOnce('non-error-failure');
+
+        await worker.processPendingEvents();
+
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'worker_failed',
+                errorType: 'UnknownError',
+            }),
+        );
+    });
+
     it('OutboxEvent tarih kolonları timestamptz ve mevcut özelliklerle tanımlanmalı', () => {
         const columns = getMetadataArgsStorage().columns.filter(
             (col) => col.target === OutboxEvent,

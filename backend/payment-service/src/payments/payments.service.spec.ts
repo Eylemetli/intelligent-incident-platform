@@ -19,7 +19,7 @@ import { IncidentClientService } from '../incident-client/incident-client.servic
 import { PaymentsService } from './payments.service';
 import { Payment, PaymentStatus } from './entities/payment.entity';
 
-import { DataSource, getMetadataArgsStorage } from 'typeorm';
+import { DataSource, QueryFailedError, getMetadataArgsStorage } from 'typeorm';
 import { MetricsService } from '../metrics/metrics.service';
 import {
   OutboxEvent,
@@ -249,6 +249,63 @@ describe('PaymentsService', () => {
     expect(
       metricsService.incrementPaymentsCreated,
     ).not.toHaveBeenCalled();
+  });
+
+  it('mevcut ödeme başka kullanıcıya aitse NotFoundException, tutar/para birimi uyuşmazsa ConflictException fırlatmalı', async () => {
+    repository.findOne.mockResolvedValueOnce({
+      ...payment,
+      userId: 'other-user-id',
+    });
+
+    await expect(service.create(dto, userId, token)).rejects.toThrow(
+      NotFoundException,
+    );
+
+    repository.findOne.mockResolvedValueOnce({
+      ...payment,
+      userId,
+      amount: '999.00',
+    });
+
+    await expect(service.create(dto, userId, token)).rejects.toThrow(
+      ConflictException,
+    );
+  });
+
+  it('save sırasında 23505 unique hatası oluşursa mevcut kaydı döndürmeli veya yoksa ConflictException fırlatmalı', async () => {
+    mockOrderResponse(order);
+
+    const uniqueError = new QueryFailedError(
+      'INSERT INTO payments ...',
+      [],
+      Object.assign(new Error('duplicate key'), { code: '23505' }),
+    );
+
+    repository.save.mockRejectedValueOnce(uniqueError);
+    repository.findOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(payment);
+
+    const recovered = await service.create(dto, userId, token);
+    expect(recovered).toEqual(payment);
+    expect(metricsService.incrementPaymentsCreated).not.toHaveBeenCalled();
+
+    // Eşzamanlı kayıt henüz görünmüyorsa ConflictException fırlatmalı.
+    mockOrderResponse(order);
+    repository.save.mockRejectedValueOnce(uniqueError);
+    repository.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce(null);
+
+    await expect(service.create(dto, userId, token)).rejects.toThrow(
+      ConflictException,
+    );
+  });
+
+  it('23505 dışındaki veritabanı hatalarını olduğu gibi fırlatmalı', async () => {
+    mockOrderResponse(order);
+    const dbError = new Error('Unexpected DB error');
+    repository.save.mockRejectedValueOnce(dbError);
+
+    await expect(service.create(dto, userId, token)).rejects.toBe(dbError);
   });
 
   it('yanlış ödeme tutarını reddetmeli', async () => {
@@ -682,6 +739,43 @@ describe('PaymentsService', () => {
           result: PaymentProcessResult.SUCCESS,
         }),
       ).rejects.toThrow(NotFoundException);
+    });
+
+    it('güncelleme sonrası ödeme kaydı okunamazsa NotFoundException fırlatmalı', async () => {
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+      manager.findOne.mockResolvedValue(null);
+
+      await expect(
+        service.process(paymentId, userId, {
+          result: PaymentProcessResult.SUCCESS,
+        }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('outbox kaydı başarısız olursa transaction rollback edilmeli ve metrikler artmamalı', async () => {
+      queryBuilder.execute.mockResolvedValue({ affected: 1 });
+      manager.findOne.mockResolvedValue({
+        ...payment,
+        id: paymentId,
+        status: PaymentStatus.FAILED,
+        failureReason: 'Kart reddedildi',
+      });
+      const outboxSaveError = new Error('Outbox insert failed');
+      manager.save.mockRejectedValueOnce(outboxSaveError);
+
+      await expect(
+        service.process(paymentId, userId, {
+          result: PaymentProcessResult.FAILED,
+          failureReason: 'Kart reddedildi',
+        }),
+      ).rejects.toBe(outboxSaveError);
+
+      expect(
+        metricsService.incrementPaymentsProcessed,
+      ).not.toHaveBeenCalled();
+      expect(
+        metricsService.incrementOutboxEventsCreated,
+      ).not.toHaveBeenCalled();
     });
   });
   it('should not increment metrics when transaction fails', async () => {

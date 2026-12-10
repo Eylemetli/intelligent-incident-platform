@@ -1218,4 +1218,27 @@ describe('NotificationsService', () => {
         .rejects.toThrow('Database error');
     });
   });
+
+  describe('ordering and channel independence checks', () => {
+    it('resolved bildirimi için açılış bildirimini bekleyen SQL kuralını eklemeli', async () => {
+      await service.claimDeliveries();
+
+      const sqlCall = queryBuilder.andWhere.mock.calls.find(
+        ([clause]) =>
+          typeof clause === 'string' &&
+          clause.includes('delivery.event_type <> :resolvedEvent'),
+      );
+
+      expect(sqlCall).toBeDefined();
+      expect(sqlCall?.[1]).toEqual({
+        resolvedEvent: NotificationEventType.RESOLVED,
+        openedEvent: NotificationEventType.OPENED,
+        blockingStatuses: [
+          NotificationStatus.PENDING,
+          NotificationStatus.PROCESSING,
+        ],
+        failedStatus: NotificationStatus.FAILED,
+      });
+    });
+  });
 });

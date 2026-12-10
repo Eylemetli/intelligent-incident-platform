@@ -1,0 +1,347 @@
+import 'dotenv/config';
+import { HttpService } from '@nestjs/axios';
+import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Test, TestingModule } from '@nestjs/testing';
+import { Client } from 'pg';
+import { of, throwError } from 'rxjs';
+import request from 'supertest';
+import { DataSource } from 'typeorm';
+import { AppModule } from '../src/app.module';
+import { IncidentClientService } from '../src/incident-client/incident-client.service';
+import { MetricsService } from '../src/metrics/metrics.service';
+import {
+  OutboxEvent,
+  OutboxStatus,
+} from '../src/outbox/entities/outbox-event.entity';
+import { OutboxWorker } from '../src/outbox/outbox.worker';
+import { Payment, PaymentStatus } from '../src/payments/entities/payment.entity';
+import { PaymentProcessResult } from '../src/payments/dto/process-payment.dto';
+import { CreatePaymentsTable1793792952007 } from '../src/database/migrations/1793792952007-CreatePaymentsTable';
+import { AddUniquePaymentOrderId1793798088500 } from '../src/database/migrations/1793798088500-AddUniquePaymentOrderId';
+import { CreateOutboxEventsTable1793956919622 } from '../src/database/migrations/1793956919622-CreateOutboxEventsTable';
+import { AddOutboxLeaseFields1794055778583 } from '../src/database/migrations/1794055778583-AddOutboxLeaseFields';
+import { StandardizePaymentAndOutboxTimestamps1796501635098 } from '../src/database/migrations/1796501635098-StandardizePaymentAndOutboxTimestamps';
+
+describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => {
+  const testDbName = `iip_test_payment_${Date.now()}`;
+  const originalEnv = {
+    DB_DATABASE: process.env.DB_DATABASE,
+    JWT_SECRET: process.env.JWT_SECRET,
+    ORDER_SERVICE_URL: process.env.ORDER_SERVICE_URL,
+    INCIDENT_SERVICE_URL: process.env.INCIDENT_SERVICE_URL,
+    INTERNAL_SERVICE_KEY: process.env.INTERNAL_SERVICE_KEY,
+  };
+
+  let app: INestApplication;
+  let jwtService: JwtService;
+  let dataSource: DataSource;
+  let outboxWorker: OutboxWorker;
+  let adminClient: Client;
+
+  const mockHttpService = {
+    get: jest.fn(),
+    post: jest.fn(),
+  };
+
+  beforeAll(async () => {
+    const host = process.env.DB_HOST ?? '127.0.0.1';
+    const port = Number(process.env.DB_PORT ?? 5432);
+    const user = process.env.DB_USERNAME ?? 'incident_user';
+    const password = process.env.DB_PASSWORD;
+
+    adminClient = new Client({
+      host,
+      port,
+      user,
+      password,
+      database: 'postgres',
+    });
+    await adminClient.connect();
+    await adminClient.query(`CREATE DATABASE "${testDbName}"`);
+
+    const extClient = new Client({
+      host,
+      port,
+      user,
+      password,
+      database: testDbName,
+    });
+    await extClient.connect();
+    await extClient.query('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"');
+    await extClient.end();
+
+    const migrationDs = new DataSource({
+      type: 'postgres',
+      host,
+      port,
+      username: user,
+      password,
+      database: testDbName,
+      entities: [Payment, OutboxEvent],
+      migrations: [
+        CreatePaymentsTable1793792952007,
+        AddUniquePaymentOrderId1793798088500,
+        CreateOutboxEventsTable1793956919622,
+        AddOutboxLeaseFields1794055778583,
+        StandardizePaymentAndOutboxTimestamps1796501635098,
+      ],
+      synchronize: false,
+    });
+    await migrationDs.initialize();
+    await migrationDs.runMigrations();
+    await migrationDs.destroy();
+
+    process.env.DB_DATABASE = testDbName;
+    process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret';
+    process.env.ORDER_SERVICE_URL = 'http://order-service:3002';
+    process.env.INCIDENT_SERVICE_URL = 'http://incident-service:3004';
+    process.env.INTERNAL_SERVICE_KEY = 'pg-internal-key';
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(HttpService)
+      .useValue(mockHttpService)
+      .compile();
+
+    app = moduleFixture.createNestApplication();
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
+    await app.init();
+
+    jwtService = moduleFixture.get<JwtService>(JwtService);
+    dataSource = moduleFixture.get<DataSource>(DataSource);
+    outboxWorker = moduleFixture.get<OutboxWorker>(OutboxWorker);
+  }, 30_000);
+
+  afterAll(async () => {
+    if (app) {
+      await app.close();
+    }
+    Object.entries(originalEnv).forEach(([k, v]) => {
+      if (v !== undefined) process.env[k] = v;
+    });
+    if (adminClient) {
+      await adminClient.query(
+        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+        [testDbName],
+      );
+      await adminClient.query(`DROP DATABASE IF EXISTS "${testDbName}"`);
+      await adminClient.end();
+    }
+  }, 30_000);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('timestamptz kolon tiplerini, atomik outbox kaydını, SKIP LOCKED eşzamanlılığını ve lease recovery davranışını gerçek PostgreSQL üzerinde doğrulamalı', async () => {
+    // 1. Tüm tarih kolonları timestamptz olmalı.
+    const cols = await dataSource.query(`
+      SELECT table_name, column_name, data_type
+      FROM information_schema.columns
+      WHERE (table_name = 'payments' AND column_name IN ('created_at', 'updated_at'))
+         OR (table_name = 'outbox_events' AND column_name IN ('created_at', 'next_attempt_at', 'sent_at', 'locked_at'))
+    `);
+    expect(cols).toHaveLength(6);
+    for (const col of cols as Array<{ data_type: string }>) {
+      expect(col.data_type).toBe('timestamp with time zone');
+    }
+
+    const userId = '550e8400-e29b-41d4-a716-446655440301';
+    const orderId = '550e8400-e29b-41d4-a716-446655440302';
+    const adminToken = await jwtService.signAsync({
+      sub: userId,
+      email: 'admin@example.com',
+      role: 'admin',
+    });
+
+    mockHttpService.get.mockReturnValue(
+      of({
+        data: {
+          id: orderId,
+          userId,
+          totalAmount: '250.00',
+          currency: 'TRY',
+          status: 'confirmed',
+        },
+        status: 200,
+      }),
+    );
+
+    // 2. Eşzamanlı aynı sipariş için ödeme oluşturma -> unique constraint idempotency.
+    const [p1, p2] = await Promise.all([
+      request(app.getHttpServer())
+        .post('/payments')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ orderId, amount: 250, currency: 'TRY' }),
+      request(app.getHttpServer())
+        .post('/payments')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .send({ orderId, amount: 250, currency: 'TRY' }),
+    ]);
+
+    expect([200, 201]).toContain(p1.status);
+    expect([200, 201]).toContain(p2.status);
+    expect(p1.body.id).toBe(p2.body.id);
+
+    const paymentId = p1.body.id as string;
+
+    // 3. Başarısız ödeme -> Payment + Outbox atomik yazımı.
+    await request(app.getHttpServer())
+      .patch(`/payments/${paymentId}/process`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        result: PaymentProcessResult.FAILED,
+        failureReason: 'PostgreSQL integration test failure',
+      })
+      .expect(200);
+
+    const outboxRepo = dataSource.getRepository(OutboxEvent);
+    const events = await outboxRepo.find({ where: { aggregateId: paymentId } });
+    expect(events).toHaveLength(1);
+    expect(events[0].status).toBe(OutboxStatus.PENDING);
+
+    // 4. İkinci worker ile FOR UPDATE SKIP LOCKED eşzamanlılığı: event yalnızca 1 kez gönderilmeli.
+    const secondWorker = new OutboxWorker(
+      outboxRepo,
+      app.get(IncidentClientService),
+      dataSource,
+      app.get(MetricsService),
+    );
+
+    mockHttpService.post.mockImplementation(() =>
+      of({ data: { ok: true }, status: 201 }),
+    );
+
+    await Promise.all([
+      outboxWorker.processPendingEvents(),
+      secondWorker.processPendingEvents(),
+    ]);
+
+    expect(mockHttpService.post).toHaveBeenCalledTimes(1);
+
+    const sentEvent = await outboxRepo.findOneByOrFail({ id: events[0].id });
+    expect(sentEvent.status).toBe(OutboxStatus.SENT);
+    expect(sentEvent.sentAt).toBeInstanceOf(Date);
+    expect(sentEvent.lockedAt).toBeNull();
+    expect(sentEvent.lockedBy).toBeNull();
+
+    // sentAt ile createdAt arasındaki fark gerçek işlem süresi olmalı (+3 saat sapması olmamalı).
+    const diffMs = Math.abs(
+      sentEvent.sentAt!.getTime() - sentEvent.createdAt.getTime(),
+    );
+    expect(diffMs).toBeLessThan(60_000);
+
+    // 5. Süresi dolmuş kilit recovery ve retry backoff testi.
+    const orderId2 = '550e8400-e29b-41d4-a716-446655440303';
+    mockHttpService.get.mockReturnValue(
+      of({
+        data: {
+          id: orderId2,
+          userId,
+          totalAmount: '100.00',
+          currency: 'TRY',
+          status: 'confirmed',
+        },
+        status: 200,
+      }),
+    );
+
+    const p3 = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ orderId: orderId2, amount: 100, currency: 'TRY' })
+      .expect(201);
+
+    await request(app.getHttpServer())
+      .patch(`/payments/${p3.body.id}/process`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        result: PaymentProcessResult.FAILED,
+        failureReason: 'Lease timeout recovery test',
+      })
+      .expect(200);
+
+    // Kaydı 120 saniye önce kilitlenmiş PROCESSING durumuna çek.
+    await dataSource.query(
+      `UPDATE outbox_events SET status = 'processing', locked_at = now() - interval '120 seconds', locked_by = 'dead-worker' WHERE aggregate_id = $1`,
+      [p3.body.id],
+    );
+
+    mockHttpService.post.mockReturnValueOnce(
+      throwError(() => new Error('Incident down')),
+    );
+    await outboxWorker.processPendingEvents();
+
+    const retried = await outboxRepo.findOneByOrFail({
+      aggregateId: p3.body.id,
+    });
+    expect(retried.status).toBe(OutboxStatus.PENDING);
+    expect(retried.attempts).toBe(1);
+    expect(retried.nextAttemptAt.getTime()).toBeGreaterThan(Date.now() + 5000);
+  });
+
+  it('outbox unique constraint ihlalinde transaction rollback ile payment durumunu PENDING bırakmalı', async () => {
+    const userId = '550e8400-e29b-41d4-a716-446655440401';
+    const orderId = '550e8400-e29b-41d4-a716-446655440402';
+    const adminToken = await jwtService.signAsync({
+      sub: userId,
+      email: 'admin@example.com',
+      role: 'admin',
+    });
+
+    mockHttpService.get.mockReturnValue(
+      of({
+        data: {
+          id: orderId,
+          userId,
+          totalAmount: '75.00',
+          currency: 'TRY',
+          status: 'confirmed',
+        },
+        status: 200,
+      }),
+    );
+
+    const createRes = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ orderId, amount: 75, currency: 'TRY' })
+      .expect(201);
+
+    const paymentId = createRes.body.id as string;
+
+    // Aynı aggregateId + eventType için önceden bir outbox kaydı ekle ki process() içinde uq_outbox_event_aggregate patlasın.
+    await dataSource.getRepository(OutboxEvent).save({
+      eventType: 'payment.failed',
+      aggregateId: paymentId,
+      payload: { test: true },
+      status: OutboxStatus.SENT,
+      attempts: 0,
+      nextAttemptAt: new Date(),
+      sentAt: new Date(),
+    });
+
+    await request(app.getHttpServer())
+      .patch(`/payments/${paymentId}/process`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        result: PaymentProcessResult.FAILED,
+        failureReason: 'Should rollback',
+      })
+      .expect(500);
+
+    const paymentAfterRollback = await dataSource
+      .getRepository(Payment)
+      .findOneByOrFail({ id: paymentId });
+    expect(paymentAfterRollback.status).toBe(PaymentStatus.PENDING);
+    expect(paymentAfterRollback.failureReason).toBeNull();
+  });
+});

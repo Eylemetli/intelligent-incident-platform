@@ -77,6 +77,40 @@ describe('OrdersService', () => {
             expect(repository.save).toHaveBeenCalledWith(order);
             expect(result).toEqual(order);
         });
+
+        it('currency verilmezse TRY varsayılanı ve küçük harfi büyük harfe çevirmeli', async () => {
+            const order = makeOrder({ currency: 'USD', totalAmount: '99.50' });
+            repository.create.mockReturnValue(order);
+            repository.save.mockResolvedValue(order);
+
+            await service.create({ totalAmount: 99.5, currency: 'usd' }, userId);
+
+            expect(repository.create).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    totalAmount: '99.50',
+                    currency: 'USD',
+                }),
+            );
+
+            await service.create({ totalAmount: 50 }, userId);
+
+            expect(repository.create).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    totalAmount: '50.00',
+                    currency: 'TRY',
+                }),
+            );
+        });
+
+        it('repository save hatasını iletmeli', async () => {
+            const dbError = new Error('DB write error');
+            repository.create.mockReturnValue(makeOrder());
+            repository.save.mockRejectedValue(dbError);
+
+            await expect(
+                service.create({ totalAmount: 100 }, userId),
+            ).rejects.toBe(dbError);
+        });
     });
 
     describe('findAll', () => {
@@ -93,6 +127,12 @@ describe('OrdersService', () => {
             });
 
             expect(result).toEqual(orders);
+        });
+
+        it('sipariş yoksa boş dizi döndürmeli', async () => {
+            repository.find.mockResolvedValue([]);
+
+            await expect(service.findAll(userId)).resolves.toEqual([]);
         });
     });
 
@@ -133,6 +173,39 @@ describe('OrdersService', () => {
             expect(repository.save).toHaveBeenCalled();
         });
 
+        it('confirmed siparişi iptal etmeli', async () => {
+            const order = makeOrder({ status: OrderStatus.CONFIRMED });
+
+            repository.findOne.mockResolvedValue(order);
+            repository.save.mockImplementation(async (value) => value);
+
+            const result = await service.cancel(orderId, userId);
+
+            expect(result.status).toBe(OrderStatus.CANCELLED);
+            expect(repository.save).toHaveBeenCalledWith(order);
+        });
+
+        it('iptal edilecek sipariş bulunamazsa 404 fırlatmalı', async () => {
+            repository.findOne.mockResolvedValue(null);
+
+            await expect(
+                service.cancel(orderId, userId),
+            ).rejects.toThrow(NotFoundException);
+
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
+        it('zaten cancelled siparişi tekrar iptal etmemeli', async () => {
+            const order = makeOrder({ status: OrderStatus.CANCELLED });
+            repository.findOne.mockResolvedValue(order);
+
+            await expect(
+                service.cancel(orderId, userId),
+            ).rejects.toThrow(ConflictException);
+
+            expect(repository.save).not.toHaveBeenCalled();
+        });
+
         it('paid siparişi iptal etmemeli', async () => {
             const order = makeOrder({
                 status: OrderStatus.PAID,
@@ -158,6 +231,18 @@ describe('OrdersService', () => {
             const result = await service.confirm(orderId, userId);
 
             expect(result.status).toBe(OrderStatus.CONFIRMED);
+        });
+
+        it('confirmed veya paid siparişi tekrar onaylamamalı', async () => {
+            for (const status of [OrderStatus.CONFIRMED, OrderStatus.PAID]) {
+                repository.findOne.mockResolvedValue(makeOrder({ status }));
+
+                await expect(
+                    service.confirm(orderId, userId),
+                ).rejects.toThrow(ConflictException);
+            }
+
+            expect(repository.save).not.toHaveBeenCalled();
         });
 
         it('cancelled siparişi onaylamamalı', async () => {

@@ -162,6 +162,54 @@ describe('IncidentClientService', () => {
         );
     });
 
+    it('upstream HTTP hata kodunu ve Axios dışı hataları doğru loglamalı', async () => {
+        const errorSpy = jest
+            .spyOn(Logger.prototype, 'error')
+            .mockImplementation(() => { });
+
+        const axios500 = new AxiosError(
+            'Internal Server Error',
+            'ERR_BAD_RESPONSE',
+            { headers: new AxiosHeaders() },
+            {},
+            {
+                data: {},
+                status: 502,
+                statusText: 'Bad Gateway',
+                headers: {},
+                config: { headers: new AxiosHeaders() },
+            },
+        );
+        httpService.post.mockReturnValueOnce(throwError(() => axios500));
+
+        await expect(service.createIncident(payload)).rejects.toBe(axios500);
+
+        expect(errorSpy).toHaveBeenCalledWith(
+            expect.objectContaining({
+                event: 'request_failed',
+                upstreamStatusCode: 502,
+                errorCode: 'ERR_BAD_RESPONSE',
+            }),
+        );
+
+        const nonAxiosError = new Error('Unexpected failure');
+        httpService.post.mockReturnValueOnce(
+            throwError(() => nonAxiosError),
+        );
+
+        await expect(service.createIncident(payload)).rejects.toBe(
+            nonAxiosError,
+        );
+
+        expect(errorSpy).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+                event: 'request_failed',
+                upstreamStatusCode: null,
+                errorCode: 'UNKNOWN_ERROR',
+            }),
+        );
+    });
+
     it('oluşan hatayı Worker için tekrar fırlatmalı', async () => {
         const error = new AxiosError(
             'timeout of 5000ms exceeded',
