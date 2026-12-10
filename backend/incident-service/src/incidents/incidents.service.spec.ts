@@ -13,9 +13,11 @@ import {
     IncidentStatus,
     IncidentSource,
 } from './entities/incident.entity';
-import { QueryFailedError } from 'typeorm';
+import { DataSource, QueryFailedError } from 'typeorm';
 import { MonitoringAlertDto } from './dto/monitoring-alert.dto';
 import { MonitoringAlertStatus } from './enums/monitoring-alert-status.enum';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationEventType } from '../notifications/enums/notification-event-type.enum';
 
 describe('IncidentsService', () => {
     let service: IncidentsService;
@@ -34,6 +36,21 @@ describe('IncidentsService', () => {
         find: jest.fn(),
         findOne: jest.fn(),
         createQueryBuilder: jest.fn(),
+    };
+
+    // Transaction içerisindeki repository erişimi.
+    const entityManager = {
+        getRepository: jest.fn(),
+    };
+
+    // TypeORM transaction mekanizması.
+    const dataSource = {
+        transaction: jest.fn(),
+    };
+
+    // Bildirim servisi.
+    const notificationsService = {
+        createDeliveries: jest.fn(),
     };
 
     const makeIncident = (
@@ -75,7 +92,7 @@ describe('IncidentsService', () => {
     beforeEach(async () => {
         jest.resetAllMocks();
 
-        // QueryBuilder zincirleme metotlarini taklit et.
+        // QueryBuilder zincirleme metotlarını taklit et.
         repository.createQueryBuilder.mockReturnValue(queryBuilder);
 
         queryBuilder.update.mockReturnThis();
@@ -87,6 +104,17 @@ describe('IncidentsService', () => {
             affected: 1,
         });
 
+        // Transaction içerisindeki repository.
+        entityManager.getRepository.mockReturnValue(repository);
+
+        // Transaction callback'ini mock manager ile çalıştır.
+        dataSource.transaction.mockImplementation(
+            async (callback) => callback(entityManager),
+        );
+
+        // Gerçek bildirim kaydı oluşturulmasını engelle.
+        notificationsService.createDeliveries.mockResolvedValue([]);
+
         const module: TestingModule =
             await Test.createTestingModule({
                 providers: [
@@ -94,6 +122,14 @@ describe('IncidentsService', () => {
                     {
                         provide: getRepositoryToken(Incident),
                         useValue: repository,
+                    },
+                    {
+                        provide: DataSource,
+                        useValue: dataSource,
+                    },
+                    {
+                        provide: NotificationsService,
+                        useValue: notificationsService,
                     },
                 ],
             }).compile();
@@ -195,6 +231,7 @@ describe('IncidentsService', () => {
 
             const incident = makeIncident({
                 eventId,
+                source: IncidentSource.APPLICATION,
             });
 
             repository.findOne.mockResolvedValue(null);
@@ -207,7 +244,7 @@ describe('IncidentsService', () => {
                 description: 'Ödeme başarısız',
                 sourceService: 'payment-service',
                 severity: IncidentSeverity.HIGH,
-            });
+            }, IncidentSource.APPLICATION);
 
             expect(result.eventId).toBe(eventId);
             expect(repository.save).toHaveBeenCalledTimes(1);
@@ -518,6 +555,17 @@ describe('IncidentsService', () => {
             });
 
             expect(repository.save).toHaveBeenCalledTimes(1);
+            expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledTimes(1);
+
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledWith(
+                    incident,
+                    NotificationEventType.OPENED,
+                    entityManager,
+                );
         });
 
         it('aynı firing alarmı tekrar gelirse mevcut incident dönmeli', async () => {
@@ -544,6 +592,11 @@ describe('IncidentsService', () => {
 
             expect(repository.create).not.toHaveBeenCalled();
             expect(repository.save).not.toHaveBeenCalled();
+            expect(notificationsService.createDeliveries)
+                .not.toHaveBeenCalled();
+
+            expect(dataSource.transaction)
+                .not.toHaveBeenCalled();
         });
 
         it('resolved incident firing bildirimiyle yeniden açılmamalı', async () => {
@@ -673,6 +726,17 @@ describe('IncidentsService', () => {
 
             expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
             expect(repository.save).not.toHaveBeenCalled();
+            expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledTimes(1);
+
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledWith(
+                    resolvedIncident,
+                    NotificationEventType.RESOLVED,
+                    entityManager,
+                );
         });
 
         it('investigating incident resolved durumuna geçmeli', async () => {
@@ -728,6 +792,11 @@ describe('IncidentsService', () => {
                 .not.toHaveBeenCalled();
 
             expect(repository.save).not.toHaveBeenCalled();
+            expect(notificationsService.createDeliveries)
+                .not.toHaveBeenCalled();
+
+            expect(dataSource.transaction)
+                .not.toHaveBeenCalled();
         });
 
         it('firing öncesinde resolved gelirse resolved incident oluşturmalı', async () => {
@@ -767,6 +836,15 @@ describe('IncidentsService', () => {
             });
 
             expect(repository.save).toHaveBeenCalledTimes(1);
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledTimes(1);
+
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledWith(
+                    incident,
+                    NotificationEventType.RESOLVED,
+                    entityManager,
+                );
         });
 
         it('eşzamanlı resolved bildirimlerinde ilk çözülme tarihi korunmalı', async () => {
@@ -805,6 +883,8 @@ describe('IncidentsService', () => {
 
             expect(queryBuilder.execute).toHaveBeenCalledTimes(1);
             expect(repository.save).not.toHaveBeenCalled();
+            expect(notificationsService.createDeliveries)
+                .not.toHaveBeenCalled();
         });
 
         it('eşzamanlı firing kaydı oluşursa mevcut incident çözümlenmeli', async () => {
@@ -1078,6 +1158,130 @@ describe('IncidentsService', () => {
             ).rejects.toBe(databaseError);
 
             expect(repository.findOne).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    describe('notification transaction integration', () => {
+
+        it('manuel çözüm işleminde monitoring bildirimi oluşturmalı', async () => {
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.OPEN,
+            });
+
+            const resolvedIncident = makeIncident({
+                ...incident,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: new Date(),
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(resolvedIncident);
+
+            const result = await service.updateStatus(
+                incident.id,
+                {
+                    status: IncidentStatus.RESOLVED,
+                },
+            );
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+
+            expect(dataSource.transaction)
+                .toHaveBeenCalledTimes(1);
+
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledTimes(1);
+
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledWith(
+                    resolvedIncident,
+                    NotificationEventType.RESOLVED,
+                    entityManager,
+                );
+        });
+
+        it('manual kaynaklı incident çözümlendiğinde bildirim oluşturmamalı', async () => {
+            const incident = makeIncident({
+                source: IncidentSource.MANUAL,
+            });
+
+            const resolvedIncident = makeIncident({
+                ...incident,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: new Date(),
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(resolvedIncident);
+
+            await service.updateStatus(incident.id, {
+                status: IncidentStatus.RESOLVED,
+            });
+
+            expect(notificationsService.createDeliveries)
+                .not.toHaveBeenCalled();
+        });
+
+        it('investigating durumuna geçildiğinde bildirim oluşturmamalı', async () => {
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+            });
+
+            const updatedIncident = makeIncident({
+                ...incident,
+                status: IncidentStatus.INVESTIGATING,
+            });
+
+            repository.findOne
+                .mockResolvedValueOnce(incident)
+                .mockResolvedValueOnce(updatedIncident);
+
+            await service.updateStatus(incident.id, {
+                status: IncidentStatus.INVESTIGATING,
+            });
+
+            expect(notificationsService.createDeliveries)
+                .not.toHaveBeenCalled();
+        });
+
+        it('bildirim oluşturma hatası transaction dışına iletilmeli', async () => {
+            const dto = makeMonitoringAlert();
+
+            const incident = makeIncident({
+                source: IncidentSource.MONITORING,
+            });
+
+            repository.findOne.mockResolvedValue(null);
+            repository.create.mockReturnValue(incident);
+            repository.save.mockResolvedValue(incident);
+
+            const notificationError = new Error(
+                'Notification creation failed',
+            );
+
+            // Bildirim oluşturulurken hata meydana gelsin.
+            notificationsService.createDeliveries
+                .mockRejectedValueOnce(notificationError);
+
+            await expect(
+                service.processMonitoringAlert(dto),
+            ).rejects.toBe(notificationError);
+
+            expect(dataSource.transaction)
+                .toHaveBeenCalledTimes(1);
+
+            expect(repository.save)
+                .toHaveBeenCalledTimes(1);
+
+            expect(notificationsService.createDeliveries)
+                .toHaveBeenCalledWith(
+                    incident,
+                    NotificationEventType.OPENED,
+                    entityManager,
+                );
         });
     });
 });

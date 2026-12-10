@@ -1,0 +1,204 @@
+{
+  "name": "Incident Automation - Notifications",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -544,
+        0
+      ],
+      "id": "c18a999d-7808-415a-b934-46096ba51daa",
+      "name": "When Executed by Another Workflow"
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\n\nreturn items.map(item => {\n  const delivery = item.json;\n  const incident = delivery.incident;\n\n  if (!incident || !['email', 'telegram'].includes(delivery.channel)) {\n    throw new Error('Invalid notification delivery');\n  }\n\n  const isResolved = delivery.eventType === 'resolved';\n  const severity = incident.severity.toUpperCase();\n\n  const subject = (\n    isResolved\n      ? `[RESOLVED] ${incident.title}`\n      : `[${severity}] ${incident.title}`\n  ).replace(/[\\r\\n]+/g, ' ');\n\n  const message = [\n    'Intelligent Incident Management Platform',\n    '',\n    isResolved ? '✅ Arıza çözümlendi' : '🚨 Sistem arızası',\n    '',\n    `Incident ID: ${incident.id}`,\n    `Servis: ${incident.sourceService}`,\n    `Alarm: ${incident.alertName ?? 'Belirtilmedi'}`,\n    `Önem derecesi: ${severity}`,\n    `Durum: ${incident.status.toUpperCase()}`,\n    `Başlangıç: ${incident.alertStartsAt ?? incident.createdAt}`,\n    `Çözüm zamanı: ${incident.resolvedAt ?? '-'}`,\n    '',\n    `Açıklama: ${incident.description}`\n  ].join('\\n');\n\n  return {\n    json: {\n      ...delivery,\n      subject,\n      message,\n      telegramMessage: message.length > 4000\n        ? message.slice(0, 3997) + '...'\n        : message,\n      isResolved,\n\n      // Kanal artık backend tarafından belirleniyor\n      sendEmail: delivery.channel === 'email',\n      sendTelegram: delivery.channel === 'telegram'\n    }\n  };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -352,
+        0
+      ],
+      "id": "536dfff4-f7c9-442d-95ce-366ffb9f0256",
+      "name": "Prepare Notification"
+    },
+    {
+      "parameters": {
+        "fromEmail": "YOUR_SMTP_EMAIL",
+        "toEmail": "YOUR_RECIPIENT_EMAIL",
+        "subject": "={{ $json.subject }}",
+        "emailFormat": "=text",
+        "text": "={{ $json.message }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2.1,
+      "position": [
+        64,
+        144
+      ],
+      "id": "8fc1b0ab-817d-4568-8b74-cb780203c32a",
+      "name": "Send Incident Email",
+      "webhookId": "7a45d9bc-a5dc-45de-9c92-d5e2c0b2ad0d",
+      "credentials": {
+        "smtp": {
+          "id": "hlDf3kccZOCnaDnk",
+          "name": "Incident Email SMTP"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "YOUR_TELEGRAM_CHAT_ID",
+        "text": "={{ $json.telegramMessage }}",
+        "additionalFields": {}
+      },
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        48,
+        -160
+      ],
+      "id": "94c67c85-5795-4a74-b7a7-a98a7f500e06",
+      "name": "Send Incident Telegram",
+      "webhookId": "800fe546-1564-4b33-95a7-9150958643cc",
+      "credentials": {
+        "telegramApi": {
+          "id": "xdgHxZWrtFdxrV7K",
+          "name": "Incident Telegram Bot"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const delivery = $('Prepare Notification').item.json;\n\n// Başarılı gönderim sonucunu ana workflow'a döndür\nreturn {\n  json: {\n    id: delivery.id,\n    lockId: delivery.lockId,\n    channel: delivery.channel,\n    success: true\n  }\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "4e067896-b322-48e1-b5fb-c903899e4099",
+      "name": "Notification Sent Result"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "8333fb05-3227-48b6-bbdd-3efbca7180e0",
+              "leftValue": "={{ $json.channel === 'telegram' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        -176,
+        0
+      ],
+      "id": "6d3588b9-5dd0-4f55-8f48-3c3fd9cbc50c",
+      "name": "Is Telegram Channel"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Prepare Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Notification": {
+      "main": [
+        [
+          {
+            "node": "Is Telegram Channel",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Incident Telegram": {
+      "main": [
+        [
+          {
+            "node": "Notification Sent Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Incident Email": {
+      "main": [
+        [
+          {
+            "node": "Notification Sent Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Telegram Channel": {
+      "main": [
+        [
+          {
+            "node": "Send Incident Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Incident Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "31f1a364-d64d-4b7d-9ecb-181029541b8e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "c69370ee105969cfed9e83e7919ff1eb9b4815d3f2daa1d7617f67a842644d35"
+  },
+  "nodeGroups": [],
+  "id": "NBxD73togFbxzOsL",
+  "tags": []
+}

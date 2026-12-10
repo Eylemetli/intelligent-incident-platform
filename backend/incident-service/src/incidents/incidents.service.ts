@@ -16,16 +16,25 @@ import {
 
 import { CreateIncidentDto } from './dto/create-incident.dto';
 import { UpdateIncidentStatusDto } from './dto/update-incident-status.dto';
-import { QueryFailedError, Repository } from 'typeorm';
+import {
+    DataSource,
+    QueryFailedError,
+    Repository,
+} from 'typeorm';
 import { MonitoringAlertDto } from './dto/monitoring-alert.dto';
 import { MonitoringAlertStatus } from './enums/monitoring-alert-status.enum';
 import { CreateInternalIncidentDto } from './dto/create-internal-incident.dto';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationEventType } from '../notifications/enums/notification-event-type.enum';
 
 @Injectable()
 export class IncidentsService {
     constructor(
         @InjectRepository(Incident)
         private readonly incidentRepository: Repository<Incident>,
+
+        private readonly dataSource: DataSource,
+        private readonly notificationsService: NotificationsService,
     ) { }
 
     // 1. Yeni incident oluştur
@@ -144,7 +153,6 @@ export class IncidentsService {
         startsAt: Date,
     ): Promise<Incident> {
 
-        // Ayni alarm olusumu daha once kaydedilmis mi?
         const existingIncident = await this.incidentRepository.findOne({
             where: {
                 alertFingerprint: dto.fingerprint,
@@ -152,31 +160,45 @@ export class IncidentsService {
             },
         });
 
+        // Tekrarlanan alarmlarda yeni bildirim oluşturma.
         if (existingIncident) {
             return existingIncident;
         }
 
-        // Monitoring kaynakli yeni incident olustur.
-        const incident = this.incidentRepository.create({
-            title: dto.title,
-            description: dto.description,
-            sourceService: dto.sourceService,
-            source: IncidentSource.MONITORING,
-            severity: dto.severity,
-            status: IncidentStatus.OPEN,
-            errorCode: dto.alertName,
-            eventId: null,
-            resolvedAt: null,
-            alertName: dto.alertName,
-            alertFingerprint: dto.fingerprint,
-            alertStartsAt: startsAt,
-        });
-
         try {
-            return await this.incidentRepository.save(incident);
+            return await this.dataSource.transaction(async (manager) => {
+                const repository = manager.getRepository(Incident);
+
+                const incident = repository.create({
+                    title: dto.title,
+                    description: dto.description,
+                    sourceService: dto.sourceService,
+                    source: IncidentSource.MONITORING,
+                    severity: dto.severity,
+                    status: IncidentStatus.OPEN,
+                    errorCode: dto.alertName,
+                    eventId: null,
+                    resolvedAt: null,
+                    alertName: dto.alertName,
+                    alertFingerprint: dto.fingerprint,
+                    alertStartsAt: startsAt,
+                });
+
+                const savedIncident = await repository.save(incident);
+
+                // Incident ve bildirim kayıtlarını aynı transaction'da oluştur.
+                await this.notificationsService.createDeliveries(
+                    savedIncident,
+                    NotificationEventType.OPENED,
+                    manager,
+                );
+
+                return savedIncident;
+            });
+
         } catch (error: unknown) {
 
-            // Eszamanli alarm bildirimlerinde unique index ihlalini yakala.
+            // Transaction rollback sonrasında unique index hatasını yönet.
             if (
                 error instanceof QueryFailedError &&
                 (error.driverError as {
@@ -187,7 +209,6 @@ export class IncidentsService {
                     constraint?: string;
                 })?.constraint === 'uq_incidents_alert_occurrence'
             ) {
-                // Diger istegin olusturdugu incident kaydini getir.
                 const existingIncident =
                     await this.incidentRepository.findOne({
                         where: {
@@ -201,7 +222,6 @@ export class IncidentsService {
                 }
             }
 
-            // Beklenmeyen veritabani hatalarini gizleme.
             throw error;
         }
     }
@@ -237,56 +257,94 @@ export class IncidentsService {
         endsAt: Date,
     ): Promise<Incident> {
 
-        // Ilk cozumlenme zamanini koru.
+        // Daha önce çözümlenmişse yeni bildirim oluşturma.
         if (incident.status === IncidentStatus.RESOLVED) {
             return incident;
         }
 
-        // Atomik guncelleme ile eszamanli istekleri yonet.
-        await this.incidentRepository
-            .createQueryBuilder()
-            .update(Incident)
-            .set({
-                status: IncidentStatus.RESOLVED,
-                resolvedAt: endsAt,
-            })
-            .where('id = :id', {
-                id: incident.id,
-            })
-            .andWhere('status != :status', {
-                status: IncidentStatus.RESOLVED,
-            })
-            .execute();
+        return this.dataSource.transaction(async (manager) => {
+            const repository = manager.getRepository(Incident);
 
-        return this.findOne(incident.id);
+            // Yalnızca çözümlenmemiş Incident kaydını güncelle.
+            const result = await repository
+                .createQueryBuilder()
+                .update(Incident)
+                .set({
+                    status: IncidentStatus.RESOLVED,
+                    resolvedAt: endsAt,
+                })
+                .where('id = :id', {
+                    id: incident.id,
+                })
+                .andWhere('status != :status', {
+                    status: IncidentStatus.RESOLVED,
+                })
+                .execute();
+
+            const updatedIncident = await repository.findOne({
+                where: {
+                    id: incident.id,
+                },
+            });
+
+            if (!updatedIncident) {
+                throw new NotFoundException('Incident bulunamadı');
+            }
+
+            // Yalnızca durum değişikliğini gerçekleştiren istek
+            // çözüm bildirimlerini oluşturabilir.
+            if (result.affected === 1) {
+                await this.notificationsService.createDeliveries(
+                    updatedIncident,
+                    NotificationEventType.RESOLVED,
+                    manager,
+                );
+            }
+
+            return updatedIncident;
+        });
     }
-
     private async createResolvedIncident(
         dto: MonitoringAlertDto,
         startsAt: Date,
         endsAt: Date,
     ): Promise<Incident> {
 
-        // Firing bildirimi ulasmadan gelen resolved alarmi kaydet.
-        const incident = this.incidentRepository.create({
-            title: dto.title,
-            description: dto.description,
-            sourceService: dto.sourceService,
-            source: IncidentSource.MONITORING,
-            severity: dto.severity,
-            status: IncidentStatus.RESOLVED,
-            errorCode: dto.alertName,
-            eventId: null,
-            resolvedAt: endsAt,
-            alertName: dto.alertName,
-            alertFingerprint: dto.fingerprint,
-            alertStartsAt: startsAt,
-        });
-
         try {
-            return await this.incidentRepository.save(incident);
+            return await this.dataSource.transaction(async (manager) => {
+                const repository = manager.getRepository(Incident);
+
+                // Firing alarmı ulaşmadan gelen resolved alarmını kaydet.
+                const incident = repository.create({
+                    title: dto.title,
+                    description: dto.description,
+                    sourceService: dto.sourceService,
+                    source: IncidentSource.MONITORING,
+                    severity: dto.severity,
+                    status: IncidentStatus.RESOLVED,
+                    errorCode: dto.alertName,
+                    eventId: null,
+                    resolvedAt: endsAt,
+                    alertName: dto.alertName,
+                    alertFingerprint: dto.fingerprint,
+                    alertStartsAt: startsAt,
+                });
+
+                const savedIncident = await repository.save(incident);
+
+                // Incident ve çözüm bildirimlerini aynı transaction'da kaydet.
+                await this.notificationsService.createDeliveries(
+                    savedIncident,
+                    NotificationEventType.RESOLVED,
+                    manager,
+                );
+
+                return savedIncident;
+            });
+
         } catch (error: unknown) {
-            // Eszamanli firing veya resolved bildirimi kayit olusturmus olabilir.
+
+            // Eşzamanlı firing veya resolved isteği kayıt oluşturmuş olabilir.
             if (
                 error instanceof QueryFailedError &&
                 (error.driverError as {
@@ -345,9 +403,10 @@ export class IncidentsService {
         id: string,
         dto: UpdateIncidentStatusDto,
     ): Promise<Incident> {
+
         const incident = await this.findOne(id);
 
-        // Cozumlenmis incident yeniden acilamaz.
+        // Çözümlenmiş Incident yeniden açılamaz.
         if (incident.status === IncidentStatus.RESOLVED) {
             if (dto.status !== IncidentStatus.RESOLVED) {
                 throw new ConflictException(
@@ -355,40 +414,61 @@ export class IncidentsService {
                 );
             }
 
-            // Mevcut cozum tarihini koru.
             return incident;
         }
 
-        // Yalnizca cozumlenmemis kayitlari atomik olarak guncelle.
-        await this.incidentRepository
-            .createQueryBuilder()
-            .update(Incident)
-            .set({
-                status: dto.status,
-                resolvedAt:
-                    dto.status === IncidentStatus.RESOLVED
-                        ? new Date()
-                        : null,
-            })
-            .where('id = :id', { id })
-            .andWhere('status != :status', {
-                status: IncidentStatus.RESOLVED,
-            })
-            .execute();
+        return this.dataSource.transaction(async (manager) => {
+            const repository = manager.getRepository(Incident);
 
-        // Veritabanindaki guncel durumu al.
-        const updatedIncident = await this.findOne(id);
+            // Yalnızca çözümlenmemiş kayıtları güncelle.
+            const result = await repository
+                .createQueryBuilder()
+                .update(Incident)
+                .set({
+                    status: dto.status,
+                    resolvedAt:
+                        dto.status === IncidentStatus.RESOLVED
+                            ? new Date()
+                            : null,
+                })
+                .where('id = :id', { id })
+                .andWhere('status != :status', {
+                    status: IncidentStatus.RESOLVED,
+                })
+                .execute();
 
-        // Eszamanli bir istek incident'i cozumlemis olabilir.
-        if (
-            updatedIncident.status === IncidentStatus.RESOLVED &&
-            dto.status !== IncidentStatus.RESOLVED
-        ) {
-            throw new ConflictException(
-                'Çözümlenmiş incident yeniden açılamaz',
-            );
-        }
+            const updatedIncident = await repository.findOne({
+                where: { id },
+            });
 
-        return updatedIncident;
+            if (!updatedIncident) {
+                throw new NotFoundException('Incident bulunamadı');
+            }
+
+            // Eşzamanlı bir istek Incident'ı çözümlemiş olabilir.
+            if (
+                updatedIncident.status === IncidentStatus.RESOLVED &&
+                dto.status !== IncidentStatus.RESOLVED
+            ) {
+                throw new ConflictException(
+                    'Çözümlenmiş incident yeniden açılamaz',
+                );
+            }
+
+            // Yalnızca gerçek durum değişikliklerinde bildirim oluştur.
+            if (
+                result.affected === 1 &&
+                updatedIncident.source === IncidentSource.MONITORING &&
+                dto.status === IncidentStatus.RESOLVED
+            ) {
+                await this.notificationsService.createDeliveries(
+                    updatedIncident,
+                    NotificationEventType.RESOLVED,
+                    manager,
+                );
+            }
+
+            return updatedIncident;
+        });
     }
 }

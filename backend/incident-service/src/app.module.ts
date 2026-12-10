@@ -7,6 +7,8 @@ import { Incident } from './incidents/entities/incident.entity';
 import { IncidentsModule } from './incidents/incidents.module';
 import { HealthModule } from './health/health.module';
 import { MetricsModule } from './metrics/metrics.module';
+import { NotificationsModule } from './notifications/notifications.module';
+import { NotificationDelivery } from './notifications/entities/notification-delivery.entity';
 
 @Module({
   imports: [
@@ -25,7 +27,7 @@ import { MetricsModule } from './metrics/metrics.module';
         username: configService.getOrThrow<string>('DB_USERNAME'),
         password: configService.getOrThrow<string>('DB_PASSWORD'),
         database: configService.getOrThrow<string>('DB_DATABASE'),
-        entities: [Incident],
+        entities: [Incident, NotificationDelivery],
         synchronize: false,
       }),
     }),
@@ -35,6 +37,8 @@ import { MetricsModule } from './metrics/metrics.module';
     HealthModule,
 
     MetricsModule,
+
+    NotificationsModule,
   ],
   controllers: [AppController],
   providers: [AppService],

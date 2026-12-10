@@ -1,0 +1,540 @@
+{
+  "name": "Incident Automation - Notification Worker",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 10
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -1520,
+        0
+      ],
+      "id": "08ed9239-da3a-48dd-a0ef-993a93bc6632",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:3004/notifications/internal/claim",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 5000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -1360,
+        0
+      ],
+      "id": "550de465-3c52-416f-977b-62d4e6eb626e",
+      "name": "Claim Notification Deliveries",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TN7cWQizoGdg6bYc",
+          "name": "Incident Service Internal Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const response = $input.first().json;\nconst deliveries = response.body;\n\n// API response formatını kontrol et\nif (!Array.isArray(deliveries)) {\n  throw new Error('Invalid notification claim response');\n}\n\n// Her bildirimi ayrı bir item olarak döndür\nreturn deliveries.map(delivery => ({\n  json: delivery\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1200,
+        0
+      ],
+      "id": "348235cc-1f9d-4283-adfa-647329542993",
+      "name": "Split Notification Deliveries"
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -1040,
+        0
+      ],
+      "id": "87d392ce-1425-4319-aa30-091899b0a6d6",
+      "name": "Process Notification Deliveries"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://host.docker.internal:3004/notifications/internal/' + $json.id + '/renew' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { lockId: $json.lockId } }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -832,
+        16
+      ],
+      "id": "5cbf310b-7fb9-4949-870d-5927ba2f0f08",
+      "name": "Renew Notification Lease",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TN7cWQizoGdg6bYc",
+          "name": "Incident Service Internal Auth"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "608c95e8-5980-477f-917e-fd0146755147",
+              "leftValue": "={{ $json.statusCode === 200 && $json.body?.success === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        -672,
+        16
+      ],
+      "id": "b3fcc723-0ec4-42d4-ac85-f3def53a02c9",
+      "name": "Is Notification Lease Valid"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// HTTP isteğinden önceki bildirim bilgilerini geri al\nconst delivery = $('Process Notification Deliveries').item.json;\n\nreturn {\n  json: delivery\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -480,
+        0
+      ],
+      "id": "235eeea4-3a99-4cee-82db-e8c757f4281e",
+      "name": "Restore Notification Delivery"
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "NBxD73togFbxzOsL",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/NBxD73togFbxzOsL",
+          "cachedResultName": "Incident Automation - Notifications"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        -320,
+        0
+      ],
+      "id": "3b2369e3-2694-49d3-adc3-2bcddc6be98e",
+      "name": "Send Notification",
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "e190b65b-1bca-401e-bc5a-db1729fb4b35",
+              "leftValue": "={{ $json.success === true && $json.id === $('Restore Notification Delivery').item.json.id && $json.lockId === $('Restore Notification Delivery').item.json.lockId }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        -208,
+        -240
+      ],
+      "id": "45b1acda-7834-4ee8-95ba-7d3d48507cd3",
+      "name": "Is Notification Sent"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'http://host.docker.internal:3004/notifications/internal/' + $('Restore Notification Delivery').item.json.id + '/failed' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  lockId: $('Restore Notification Delivery').item.json.lockId,\n  errorMessage: $('Restore Notification Delivery').item.json.channel === 'email'\n    ? 'EMAIL_SEND_FAILED'\n    : 'TELEGRAM_SEND_FAILED'\n} }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 5000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -64,
+        -32
+      ],
+      "id": "d83981b5-725c-4179-af66-6661dafa2797",
+      "name": "Mark Notification As Failed",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TN7cWQizoGdg6bYc",
+          "name": "Incident Service Internal Auth"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ 'http://host.docker.internal:3004/notifications/internal/' + $('Restore Notification Delivery').item.json.id + '/sent' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ { lockId: $('Restore Notification Delivery').item.json.lockId } }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 5000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        16,
+        -256
+      ],
+      "id": "241c9150-ca81-4620-949d-186fec32e54f",
+      "name": "Mark Notification As Sent",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "TN7cWQizoGdg6bYc",
+          "name": "Incident Service Internal Auth"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "418241eb-8f26-4baf-8149-2959769b8a05",
+              "leftValue": "={{ $json.statusCode === 200 && $json.body?.success === true }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        176,
+        -64
+      ],
+      "id": "a0166094-0d09-41c6-a17c-82fa37f4be29",
+      "name": "Is Delivery Update Successful"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const delivery = $('Restore Notification Delivery').item.json;\n\nconst result = {\n  event: 'notification_status_update_failed',\n  deliveryId: delivery.id,\n  channel: delivery.channel,\n  statusCode: $json.statusCode ?? 0,\n  timestamp: new Date().toISOString()\n};\n\n// Hassas bilgileri kaydetmeden hatayı raporla\nconsole.log(JSON.stringify(result));\n\nreturn {\n  json: result\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        -48
+      ],
+      "id": "f7d30690-157c-4b6c-bb12-9847270eb538",
+      "name": "Log Delivery Update Failure"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Claim Notification Deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Notification Deliveries": {
+      "main": [
+        [
+          {
+            "node": "Split Notification Deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Notification Deliveries": {
+      "main": [
+        [
+          {
+            "node": "Process Notification Deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Notification Deliveries": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Renew Notification Lease",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Renew Notification Lease": {
+      "main": [
+        [
+          {
+            "node": "Is Notification Lease Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Notification Lease Valid": {
+      "main": [
+        [
+          {
+            "node": "Restore Notification Delivery",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Process Notification Deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Restore Notification Delivery": {
+      "main": [
+        [
+          {
+            "node": "Send Notification",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Notification": {
+      "main": [
+        [
+          {
+            "node": "Is Notification Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Notification As Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Notification As Failed": {
+      "main": [
+        [
+          {
+            "node": "Is Delivery Update Successful",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Notification Sent": {
+      "main": [
+        [
+          {
+            "node": "Mark Notification As Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Notification As Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Notification As Sent": {
+      "main": [
+        [
+          {
+            "node": "Is Delivery Update Successful",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Delivery Update Successful": {
+      "main": [
+        [
+          {
+            "node": "Process Notification Deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Delivery Update Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Delivery Update Failure": {
+      "main": [
+        [
+          {
+            "node": "Process Notification Deliveries",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "d1e146cd-e83c-4cec-89dd-ed220ad33a21",
+  "meta": {
+    "instanceId": "c69370ee105969cfed9e83e7919ff1eb9b4815d3f2daa1d7617f67a842644d35"
+  },
+  "nodeGroups": [],
+  "id": "DdAsrIFZSoU0sB6Q",
+  "tags": []
+}

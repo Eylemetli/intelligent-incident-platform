@@ -8,11 +8,13 @@ import { IncidentsService } from './incidents.service';
 import { AuthModule } from '../auth/auth.module';
 import { InternalServiceGuard } from '../auth/guards/internal-service.guard';
 import { MonitoringAlertsController } from './monitoring-alerts.controller';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [
     TypeOrmModule.forFeature([Incident]),
     AuthModule,
+    NotificationsModule,
   ],
   controllers: [
     IncidentsController,

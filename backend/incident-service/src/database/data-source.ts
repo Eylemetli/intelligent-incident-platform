@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { DataSource } from 'typeorm';
 import { Incident } from '../incidents/entities/incident.entity';
+import { NotificationDelivery } from '../notifications/entities/notification-delivery.entity';
 
 export default new DataSource({
     type: 'postgres',
@@ -9,7 +10,7 @@ export default new DataSource({
     username: process.env.DB_USERNAME,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_DATABASE,
-    entities: [Incident],
+    entities: [Incident, NotificationDelivery],
     migrations: ['src/database/migrations/*.ts'],
     synchronize: false,
 });
