@@ -9,7 +9,6 @@ import { randomUUID } from 'crypto';
 import { of, throwError } from 'rxjs';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { AppModule } from '../app.module';
 import {
   OutboxEvent,
   OutboxStatus,
@@ -17,6 +16,8 @@ import {
 import { OutboxWorker } from '../outbox/outbox.worker';
 import { Payment, PaymentStatus } from './entities/payment.entity';
 import { PaymentProcessResult } from './dto/process-payment.dto';
+import { UserRole } from '../auth/enums/user-role.enum';
+import { AxiosError, AxiosHeaders } from 'axios';
 
 describe('Payment Service HTTP & Outbox Integration', () => {
   let app: INestApplication;
@@ -42,34 +43,47 @@ describe('Payment Service HTTP & Outbox Integration', () => {
     } = { mode: 'select' };
 
     const qb = {
-      update: jest.fn(() => {
+      update: jest.fn(function (this: unknown) {
         state.mode = 'update';
-        return qb;
+        return this;
       }),
-      set: jest.fn((values: Partial<OutboxEvent>) => {
+
+      set: jest.fn(function (this: unknown, values: Partial<OutboxEvent>) {
         state.setValues = values;
-        return qb;
+        return this;
       }),
-      where: jest.fn((_sql: string, params: { status?: OutboxStatus }) => {
+
+      where: jest.fn(function (
+        this: unknown,
+        _sql: string,
+        params: { status?: OutboxStatus }
+      ) {
         if (params?.status) {
           state.whereStatus = params.status;
         }
-        return qb;
+        return this;
       }),
-      andWhere: jest.fn(
-        (_sql: string, params: { now?: Date; timeout?: Date }) => {
-          if (params?.now) state.now = params.now;
-          if (params?.timeout) state.timeout = params.timeout;
-          return qb;
-        },
-      ),
-      orderBy: jest.fn(() => qb),
-      take: jest.fn((n: number) => {
+
+      andWhere: jest.fn(function (
+        this: unknown,
+        _sql: string,
+        params: { now?: Date; timeout?: Date }
+      ) {
+        if (params?.now) state.now = params.now;
+        if (params?.timeout) state.timeout = params.timeout;
+        return this;
+      }),
+
+      orderBy: jest.fn().mockReturnThis(),
+
+      take: jest.fn(function (this: unknown, n: number) {
         state.limit = n;
-        return qb;
+        return this;
       }),
-      setLock: jest.fn(() => qb),
-      setOnLocked: jest.fn(() => qb),
+
+      setLock: jest.fn().mockReturnThis(),
+
+      setOnLocked: jest.fn().mockReturnThis(),
       getMany: jest.fn(async () => {
         const now = state.now ?? new Date();
         return Array.from(outboxStore.values())
@@ -161,22 +175,34 @@ describe('Payment Service HTTP & Outbox Integration', () => {
         pending?: PaymentStatus;
       } = {};
       const qb = {
-        update: jest.fn(() => qb),
-        set: jest.fn((v: Partial<Payment>) => {
+        update: jest.fn().mockReturnThis(),
+
+        set: jest.fn(function (
+          this: unknown,
+          v: Partial<Payment>
+        ) {
           state.setValues = v;
-          return qb;
+          return this;
         }),
-        where: jest.fn((_sql: string, p: { paymentId?: string }) => {
+
+        where: jest.fn(function (
+          this: unknown,
+          _sql: string,
+          p: { paymentId?: string }
+        ) {
           state.paymentId = p.paymentId;
-          return qb;
+          return this;
         }),
-        andWhere: jest.fn(
-          (_sql: string, p: { userId?: string; pending?: PaymentStatus }) => {
-            if (p.userId) state.userId = p.userId;
-            if (p.pending) state.pending = p.pending;
-            return qb;
-          },
-        ),
+
+        andWhere: jest.fn(function (
+          this: unknown,
+          _sql: string,
+          p: { userId?: string; pending?: PaymentStatus }
+        ) {
+          if (p.userId) state.userId = p.userId;
+          if (p.pending) state.pending = p.pending;
+          return this;
+        }),
         execute: jest.fn(async () => {
           const payment = state.paymentId
             ? paymentsStore.get(state.paymentId)
@@ -241,8 +267,26 @@ describe('Payment Service HTTP & Outbox Integration', () => {
       },
     ),
   };
+  const originalEnv = { ...process.env };
 
   beforeAll(async () => {
+    // Test ortamına ait environment değerleri
+    Object.assign(process.env, {
+      PORT: '3003',
+      DB_HOST: 'localhost',
+      DB_PORT: '5432',
+      DB_USERNAME: 'test',
+      DB_PASSWORD: 'test',
+      DB_DATABASE: 'test_payment_db',
+      JWT_SECRET: 'shared-platform-jwt-secret-test-only',
+      ORDER_SERVICE_URL: 'http://order-service:3002',
+      INCIDENT_SERVICE_URL: 'http://incident-service:3004',
+      INTERNAL_SERVICE_KEY: 'b'.repeat(32),
+    });
+
+    // Environment hazırlandıktan sonra AppModule yüklenir
+    const { AppModule } = await import('../app.module.js');
+
     const mockConfigService = {
       getOrThrow: jest.fn((key: string) => {
         const values: Record<string, string> = {
@@ -251,10 +295,10 @@ describe('Payment Service HTTP & Outbox Integration', () => {
           DB_USERNAME: 'test',
           DB_PASSWORD: 'test',
           DB_DATABASE: 'test_payment_db',
-          JWT_SECRET: 'shared-platform-jwt-secret',
+          JWT_SECRET: 'shared-platform-jwt-secret-test-only',
           ORDER_SERVICE_URL: 'http://order-service:3002',
           INCIDENT_SERVICE_URL: 'http://incident-service:3004',
-          INTERNAL_SERVICE_KEY: 'internal-key-secret',
+          INTERNAL_SERVICE_KEY: 'b'.repeat(32),
         };
         return values[key];
       }),
@@ -300,7 +344,12 @@ describe('Payment Service HTTP & Outbox Integration', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    try {
+      await app?.close();
+    } finally {
+      // Test öncesindeki environment değerlerini geri yükle
+      process.env = originalEnv;
+    }
   });
 
   it('Order -> Payment -> Başarısız Ödeme -> Outbox -> Incident Client akışını uçtan uca doğrulamalı', async () => {
@@ -311,13 +360,13 @@ describe('Payment Service HTTP & Outbox Integration', () => {
       sub: userId,
       email: 'admin@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
 
     const devToken = await jwtService.signAsync({
       sub: userId,
       email: 'dev@example.com',
       role: 'developer',
-    });
+    }, { expiresIn: 900 });
 
     // Token olmadan 401 dönmeli.
     await request(app.getHttpServer())
@@ -353,6 +402,24 @@ describe('Payment Service HTTP & Outbox Integration', () => {
       .set('Authorization', `Bearer ${devToken}`)
       .send({ result: PaymentProcessResult.SUCCESS })
       .expect(403);
+
+    // Yetkisiz istek ödeme durumunu değiştirmemeli.
+    expect(paymentsStore.get(paymentId)?.status)
+      .toBe(PaymentStatus.PENDING);
+
+    expect(outboxStore.size).toBe(0);
+    expect(mockDataSource.transaction).not.toHaveBeenCalled();
+
+    // Token olmadan ödeme simülasyonu yapılamamalı.
+    await request(app.getHttpServer())
+      .patch(`/payments/${paymentId}/process`)
+      .send({ result: PaymentProcessResult.SUCCESS })
+      .expect(401);
+
+    expect(paymentsStore.get(paymentId)?.status)
+      .toBe(PaymentStatus.PENDING);
+
+    expect(outboxStore.size).toBe(0);
 
     // Admin başarısız sonuçlandırdığında atomik outbox kaydı oluşmalı.
     const processRes = await request(app.getHttpServer())
@@ -397,7 +464,7 @@ describe('Payment Service HTTP & Outbox Integration', () => {
         errorCode: 'PAYMENT_FAILED',
       }),
       expect.objectContaining({
-        headers: { 'X-Service-Key': 'internal-key-secret' },
+        headers: { 'X-Service-Key': 'b'.repeat(32) },
       }),
     );
 
@@ -408,5 +475,358 @@ describe('Payment Service HTTP & Outbox Integration', () => {
       .get('/metrics')
       .expect(200);
     expect(metricsRes.text).toContain('outbox_events_sent_total');
+  });
+
+  it('developer ödeme oluşturabilmeli ve manager kendi ödemesini sonuçlandırabilmeli', async () => {
+    const userId = randomUUID();
+    const orderId = randomUUID();
+
+    const developerToken = await jwtService.signAsync({
+      sub: userId,
+      email: 'developer@example.com',
+      role: 'developer',
+    }, { expiresIn: 900 });
+
+    const managerToken = await jwtService.signAsync({
+      sub: userId,
+      email: 'manager@example.com',
+      role: 'manager',
+    }, { expiresIn: 900 });
+
+    mockHttpService.get.mockReturnValue(
+      of({
+        data: {
+          id: orderId,
+          userId,
+          totalAmount: '200.00',
+          currency: 'TRY',
+          status: 'confirmed',
+        },
+        status: 200,
+      }),
+    );
+
+    // Ödeme oluşturmak için ek rol kısıtlaması yok.
+    const createRes = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${developerToken}`)
+      .send({
+        orderId,
+        amount: 200,
+        currency: 'TRY',
+      })
+      .expect(201);
+
+    const paymentId = createRes.body.id as string;
+
+    expect(createRes.body.status).toBe(PaymentStatus.PENDING);
+
+    // Manager rolü ödeme simülasyonu yapabilmeli.
+    const processRes = await request(app.getHttpServer())
+      .patch(`/payments/${paymentId}/process`)
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({
+        result: PaymentProcessResult.SUCCESS,
+      })
+      .expect(200);
+
+    expect(processRes.body.status).toBe(PaymentStatus.SUCCESS);
+
+    expect(paymentsStore.get(paymentId)?.status)
+      .toBe(PaymentStatus.SUCCESS);
+
+    // Başarılı ödeme incident oluşturmayı gerektirmez.
+    expect(outboxStore.size).toBe(0);
+  });
+
+  it.each(Object.values(UserRole))(
+    '%s başka kullanıcıya ait sipariş için ödeme oluşturamamalı',
+    async (role) => {
+      const ownerId = randomUUID();
+      const otherUserId = randomUUID();
+      const orderId = randomUUID();
+
+      const token = await jwtService.signAsync({
+        sub: otherUserId,
+        email: 'other@example.com',
+        role,
+      }, { expiresIn: 900 });
+
+      // Order Service farklı kullanıcıya ait sipariş döndürüyor.
+      mockHttpService.get.mockReturnValueOnce(
+        of({
+          data: {
+            id: orderId,
+            userId: ownerId,
+            totalAmount: '250.00',
+            currency: 'TRY',
+            status: 'confirmed',
+          },
+          status: 200,
+        }),
+      );
+
+      const res = await request(app.getHttpServer())
+        .post('/payments')
+        .set('Authorization', `Bearer ${token}`)
+        .send({
+          orderId,
+          amount: 250,
+          currency: 'TRY',
+        })
+        .expect(404);
+
+      expect(res.body.message).toBe('Sipariş bulunamadı');
+
+      expect(mockPaymentRepository.create)
+        .not.toHaveBeenCalled();
+
+      expect(mockPaymentRepository.save)
+        .not.toHaveBeenCalled();
+
+      expect(paymentsStore.size).toBe(0);
+      expect(outboxStore.size).toBe(0);
+      expect(mockHttpService.post).not.toHaveBeenCalled();
+    },);
+  it.each(Object.values(UserRole))(
+    '%s başka kullanıcının mevcut ödemesine erişememeli ve işleyememeli',
+    async (role) => {
+      const ownerId = randomUUID();
+      const otherUserId = randomUUID();
+      const orderId = randomUUID();
+
+      const ownerToken = await jwtService.signAsync({
+        sub: ownerId,
+        email: 'owner@example.com',
+        role: UserRole.ADMIN,
+      }, { expiresIn: 900 });
+
+      const otherToken = await jwtService.signAsync({
+        sub: otherUserId,
+        email: 'other@example.com',
+        role,
+      }, { expiresIn: 900 });
+
+      mockHttpService.get.mockReturnValueOnce(
+        of({
+          data: {
+            id: orderId,
+            userId: ownerId,
+            totalAmount: '250.00',
+            currency: 'TRY',
+            status: 'confirmed',
+          },
+          status: 200,
+        }),
+      );
+
+      // Gerçek ödeme sahibi ödeme oluşturur.
+      const createRes = await request(app.getHttpServer())
+        .post('/payments')
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send({
+          orderId,
+          amount: 250,
+          currency: 'TRY',
+        })
+        .expect(201);
+
+      const paymentId = createRes.body.id as string;
+
+      expect(createRes.body.userId).toBe(ownerId);
+
+      const originalPayment = {
+        ...paymentsStore.get(paymentId)!,
+      };
+
+      // Başka kullanıcı mevcut ödeme kaydını alamamalı.
+      const existingRes = await request(app.getHttpServer())
+        .post('/payments')
+        .set('Authorization', `Bearer ${otherToken}`)
+        .send({
+          orderId,
+          amount: 250,
+          currency: 'TRY',
+        })
+        .expect(404);
+
+      expect(existingRes.body.message)
+        .toBe('Sipariş bulunamadı');
+
+      // Hem başarılı hem başarısız ödeme işlemleri engellenmeli.
+      for (const result of [
+        PaymentProcessResult.SUCCESS,
+        PaymentProcessResult.FAILED,
+      ]) {
+        await request(app.getHttpServer())
+          .patch(`/payments/${paymentId}/process`)
+          .set('Authorization', `Bearer ${otherToken}`)
+          .send({
+            result,
+            failureReason: 'Yetkisiz işlem testi',
+          })
+          .expect(
+            role === UserRole.DEVELOPER ? 403 : 404,
+          );
+      }
+
+      // Yetkisiz işlemler ödeme kaydını değiştirmemeli.
+      expect(paymentsStore.get(paymentId))
+        .toEqual(originalPayment);
+
+      expect(paymentsStore.size).toBe(1);
+      expect(outboxStore.size).toBe(0);
+
+      expect(mockPaymentRepository.save)
+        .toHaveBeenCalledTimes(1);
+
+      expect(mockManager.create).not.toHaveBeenCalled();
+      expect(mockManager.save).not.toHaveBeenCalled();
+
+      expect(mockHttpService.post).not.toHaveBeenCalled();
+
+      // Mevcut ödeme kontrolünde Order Service tekrar çağrılmamalı.
+      expect(mockHttpService.get).toHaveBeenCalledTimes(1);
+    },);
+  it('body üzerinden ödeme sahibi manipülasyonunu engellemeli', async () => {
+    const userId = randomUUID();
+    const otherUserId = randomUUID();
+    const orderId = randomUUID();
+
+    const token = await jwtService.signAsync({
+      sub: userId,
+      email: 'admin@example.com',
+      role: UserRole.ADMIN,
+    }, { expiresIn: 900 });
+
+    // Başka kullanıcı adına ödeme oluşturma girişimi.
+    await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        orderId,
+        amount: 250,
+        currency: 'TRY',
+        userId: otherUserId,
+      })
+      .expect(400);
+
+    expect(paymentsStore.size).toBe(0);
+    expect(mockHttpService.get).not.toHaveBeenCalled();
+    expect(mockPaymentRepository.create).not.toHaveBeenCalled();
+    expect(mockPaymentRepository.save).not.toHaveBeenCalled();
+
+    mockHttpService.get.mockReturnValueOnce(
+      of({
+        data: {
+          id: orderId,
+          userId,
+          totalAmount: '250.00',
+          currency: 'TRY',
+          status: 'confirmed',
+        },
+        status: 200,
+      }),
+    );
+
+    // Normal ödeme oluşturma isteği başarılı olmalı.
+    const createRes = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        orderId,
+        amount: 250,
+        currency: 'TRY',
+      })
+      .expect(201);
+
+    const paymentId = createRes.body.id as string;
+
+    expect(createRes.body.userId).toBe(userId);
+
+    const originalPayment = {
+      ...paymentsStore.get(paymentId)!,
+    };
+
+    // Ödeme işleme sırasında userId gönderilmesi de engellenmeli.
+    await request(app.getHttpServer())
+      .patch(`/payments/${paymentId}/process`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        result: PaymentProcessResult.FAILED,
+        failureReason: 'Manipülasyon testi',
+        userId: otherUserId,
+      })
+      .expect(400);
+
+    expect(paymentsStore.get(paymentId))
+      .toEqual(originalPayment);
+
+    expect(mockDataSource.transaction)
+      .not.toHaveBeenCalled();
+
+    expect(outboxStore.size).toBe(0);
+    expect(mockHttpService.post).not.toHaveBeenCalled();
+  });
+  it('Order Service 404 döndürdüğünde ödeme oluşturmamalı', async () => {
+    const userId = randomUUID();
+    const orderId = randomUUID();
+
+    const token = await jwtService.signAsync({
+      sub: userId,
+      email: 'admin@example.com',
+      role: UserRole.ADMIN,
+    }, { expiresIn: 900 });
+
+    const error = new AxiosError(
+      'Not Found',
+      'ERR_BAD_RESPONSE',
+      { headers: new AxiosHeaders() },
+      {},
+      {
+        data: {},
+        status: 404,
+        statusText: 'Not Found',
+        headers: {},
+        config: {
+          headers: new AxiosHeaders(),
+        },
+      },
+    );
+
+    mockHttpService.get.mockReturnValueOnce(
+      throwError(() => error),
+    );
+
+    const res = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        orderId,
+        amount: 250,
+        currency: 'TRY',
+      })
+      .expect(404);
+
+    // Mevcut ödeme başka kullanıcıya ait olduğunda da aynı mesaj dönüyor.
+    expect(res.body.message).toBe('Sipariş bulunamadı');
+
+    // Kullanıcının JWT token'ı Order Service'e iletilmeli.
+    expect(mockHttpService.get).toHaveBeenCalledWith(
+      `http://order-service:3002/orders/${orderId}`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+        timeout: 5000,
+      },
+    );
+
+    expect(mockPaymentRepository.create).not.toHaveBeenCalled();
+    expect(mockPaymentRepository.save).not.toHaveBeenCalled();
+
+    expect(paymentsStore.size).toBe(0);
+    expect(outboxStore.size).toBe(0);
+    expect(mockHttpService.post).not.toHaveBeenCalled();
   });
 });

@@ -342,9 +342,71 @@ describe('PaymentsService', () => {
 
     await expect(
       service.create(dto, userId, token),
-    ).rejects.toThrow(NotFoundException);
+    ).rejects.toThrow('Sipariş bulunamadı');
 
+    // Yetkisiz istek hiçbir ödeme kaydı oluşturmamalı.
+    expect(repository.create).not.toHaveBeenCalled();
     expect(repository.save).not.toHaveBeenCalled();
+
+    expect(
+      metricsService.incrementPaymentsCreated,
+    ).not.toHaveBeenCalled();
+
+    expect(dataSource.transaction).not.toHaveBeenCalled();
+  });
+
+  it('başka kullanıcıya ait mevcut ödemenin varlığını gizlemeli', async () => {
+    repository.findOne.mockResolvedValueOnce({
+      ...payment,
+      userId: '550e8400-e29b-41d4-a716-446655440099',
+    });
+
+    await expect(
+      service.create(dto, userId, token),
+    ).rejects.toThrow('Sipariş bulunamadı');
+
+    expect(repository.create).not.toHaveBeenCalled();
+    expect(repository.save).not.toHaveBeenCalled();
+    expect(httpService.get).not.toHaveBeenCalled();
+
+    expect(
+      metricsService.incrementPaymentsCreated,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('23505 sonrasında bulunan ödeme başka kullanıcıya aitse reddetmeli', async () => {
+    mockOrderResponse(order);
+
+    const uniqueError = new QueryFailedError(
+      'INSERT INTO payments ...',
+      [],
+      Object.assign(new Error('duplicate key'), {
+        code: '23505',
+      }),
+    );
+
+    repository.save.mockRejectedValueOnce(uniqueError);
+
+    // İlk sorguda ödeme yok, ikinci sorguda farklı kullanıcıya ait kayıt var.
+    repository.findOne
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        ...payment,
+        userId: '550e8400-e29b-41d4-a716-446655440099',
+      });
+
+    await expect(
+      service.create(dto, userId, token),
+    ).rejects.toThrow('Sipariş bulunamadı');
+
+    expect(repository.findOne).toHaveBeenCalledTimes(2);
+    expect(repository.save).toHaveBeenCalledTimes(1);
+
+    expect(
+      metricsService.incrementPaymentsCreated,
+    ).not.toHaveBeenCalled();
+
+    expect(manager.save).not.toHaveBeenCalled();
   });
 
   it('Order Service 404 dönerse NotFoundException fırlatmalı', async () => {
@@ -730,16 +792,66 @@ describe('PaymentsService', () => {
       ).not.toHaveBeenCalled();
     });
 
-    it('başka kullanıcıya ait ödemeyi işlememeli', async () => {
-      queryBuilder.execute.mockResolvedValue({ affected: 0 });
-      manager.findOne.mockResolvedValue(null);
+    it.each([
+      PaymentProcessResult.SUCCESS,
+      PaymentProcessResult.FAILED,
+    ])(
+      'başka kullanıcıya ait ödemeyi %s olarak işlememeli',
+      async (result) => {
+        queryBuilder.execute.mockResolvedValue({ affected: 0 });
+        manager.findOne.mockResolvedValue(null);
 
-      await expect(
-        service.process(paymentId, userId, {
-          result: PaymentProcessResult.SUCCESS,
-        }),
-      ).rejects.toThrow(NotFoundException);
-    });
+        await expect(
+          service.process(paymentId, userId, {
+            result,
+            failureReason: 'Yetkisiz işlem testi',
+          }),
+        ).rejects.toThrow(NotFoundException);
+
+        // UPDATE sorgusunda kaynak sahipliği zorunlu olmalı.
+        expect(queryBuilder.where).toHaveBeenCalledWith(
+          'id = :paymentId',
+          { paymentId },
+        );
+
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+          'user_id = :userId',
+          { userId },
+        );
+
+        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
+          'status = :pending',
+          { pending: PaymentStatus.PENDING },
+        );
+
+        // İkinci sorguda da sahiplik kontrolü yapılmalı.
+        expect(manager.findOne).toHaveBeenCalledWith(
+          Payment,
+          {
+            where: {
+              id: paymentId,
+              userId,
+            },
+          },
+        );
+
+        // Yetkisiz işlem outbox veya incident oluşturmamalı.
+        expect(manager.create).not.toHaveBeenCalled();
+        expect(manager.save).not.toHaveBeenCalled();
+
+        expect(
+          incidentClientService.createIncident,
+        ).not.toHaveBeenCalled();
+
+        expect(
+          metricsService.incrementPaymentsProcessed,
+        ).not.toHaveBeenCalled();
+
+        expect(
+          metricsService.incrementOutboxEventsCreated,
+        ).not.toHaveBeenCalled();
+      },
+    );
 
     it('güncelleme sonrası ödeme kaydı okunamazsa NotFoundException fırlatmalı', async () => {
       queryBuilder.execute.mockResolvedValue({ affected: 1 });

@@ -267,4 +267,78 @@ describe('OrdersService', () => {
             ).rejects.toThrow(NotFoundException);
         });
     });
+
+    describe('Ownership Security', () => {
+        const otherUserId =
+            '550e8400-e29b-41d4-a716-446655440099';
+
+        it.each([
+            'findOne',
+            'cancel',
+            'confirm',
+        ] as const)(
+            '%s başka kullanıcıya ait siparişe erişimi engellemeli',
+            async (method) => {
+                const order = makeOrder();
+
+                // Repository gerçek sahiplik sorgusunu taklit eder.
+                repository.findOne.mockImplementation(
+                    async ({ where }) => {
+                        if (
+                            where.id === order.id &&
+                            where.userId === order.userId
+                        ) {
+                            return order;
+                        }
+
+                        return null;
+                    },
+                );
+
+                await expect(
+                    service[method](orderId, otherUserId),
+                ).rejects.toThrow(NotFoundException);
+
+                // Sorguda hem sipariş hem kullanıcı ID'si bulunmalı.
+                expect(repository.findOne).toHaveBeenCalledWith({
+                    where: {
+                        id: orderId,
+                        userId: otherUserId,
+                    },
+                });
+
+                // Yetkisiz işlem herhangi bir kayıt değiştirmemeli.
+                expect(repository.save).not.toHaveBeenCalled();
+
+                expect(order.status).toBe(OrderStatus.PENDING);
+            },
+        );
+
+        it('body içindeki userId yerine doğrulanmış kullanıcı ID bilgisini kullanmalı', async () => {
+            const dto = {
+                totalAmount: 250,
+                currency: 'TRY',
+                userId: otherUserId,
+            };
+
+            const order = makeOrder();
+
+            repository.create.mockReturnValue(order);
+            repository.save.mockResolvedValue(order);
+
+            await service.create(dto, userId);
+
+            expect(repository.create).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    userId,
+                }),
+            );
+
+            expect(repository.create).not.toHaveBeenCalledWith(
+                expect.objectContaining({
+                    userId: otherUserId,
+                }),
+            );
+        });
+    });
 });

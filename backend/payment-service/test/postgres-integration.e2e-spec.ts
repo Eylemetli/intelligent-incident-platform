@@ -7,7 +7,6 @@ import { Client } from 'pg';
 import { of, throwError } from 'rxjs';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { AppModule } from '../src/app.module';
 import { IncidentClientService } from '../src/incident-client/incident-client.service';
 import { MetricsService } from '../src/metrics/metrics.service';
 import {
@@ -22,6 +21,8 @@ import { AddUniquePaymentOrderId1793798088500 } from '../src/database/migrations
 import { CreateOutboxEventsTable1793956919622 } from '../src/database/migrations/1793956919622-CreateOutboxEventsTable';
 import { AddOutboxLeaseFields1794055778583 } from '../src/database/migrations/1794055778583-AddOutboxLeaseFields';
 import { StandardizePaymentAndOutboxTimestamps1796501635098 } from '../src/database/migrations/1796501635098-StandardizePaymentAndOutboxTimestamps';
+import { randomUUID } from 'crypto';
+import { UserRole } from '../src/auth/enums/user-role.enum';
 
 describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => {
   const testDbName = `iip_test_payment_${Date.now()}`;
@@ -92,18 +93,24 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
     await migrationDs.runMigrations();
     await migrationDs.destroy();
 
+    // Geçici test veritabanı ve test anahtarları
     process.env.DB_DATABASE = testDbName;
-    process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret';
+    process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret-test-only';
     process.env.ORDER_SERVICE_URL = 'http://order-service:3002';
     process.env.INCIDENT_SERVICE_URL = 'http://incident-service:3004';
-    process.env.INTERNAL_SERVICE_KEY = 'pg-internal-key';
+    process.env.INTERNAL_SERVICE_KEY = 'pg-internal-key-test-only-123456789';
 
+    // Environment hazırlandıktan sonra AppModule yüklenir
+    const { AppModule } = await import('../src/app.module.js');
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(HttpService)
       .useValue(mockHttpService)
       .compile();
+
+    const appDataSource = moduleFixture.get(DataSource);
+    expect(appDataSource.options.database).toBe(testDbName);
 
     app = moduleFixture.createNestApplication();
     app.useGlobalPipes(
@@ -125,7 +132,11 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
       await app.close();
     }
     Object.entries(originalEnv).forEach(([k, v]) => {
-      if (v !== undefined) process.env[k] = v;
+      if (v !== undefined) {
+        process.env[k] = v;
+      } else {
+        delete process.env[k];
+      }
     });
     if (adminClient) {
       await adminClient.query(
@@ -160,7 +171,7 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
       sub: userId,
       email: 'admin@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
 
     mockHttpService.get.mockReturnValue(
       of({
@@ -295,7 +306,7 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
       sub: userId,
       email: 'admin@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
 
     mockHttpService.get.mockReturnValue(
       of({
@@ -344,4 +355,194 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
     expect(paymentAfterRollback.status).toBe(PaymentStatus.PENDING);
     expect(paymentAfterRollback.failureReason).toBeNull();
   });
+
+  it('gerçek PostgreSQL üzerinde ödeme sahipliğini ve veri bütünlüğünü korumalı', async () => {
+    const ownerId = randomUUID();
+    const otherUserId = randomUUID();
+    const orderId = randomUUID();
+
+    // Geçici test veritabanında çalıştığımızı doğrula.
+    expect(dataSource.options.database).toBe(testDbName);
+
+    const paymentRepo = dataSource.getRepository(Payment);
+    const outboxRepo = dataSource.getRepository(OutboxEvent);
+
+    const ownerToken = await jwtService.signAsync({
+      sub: ownerId,
+      email: 'owner-security@example.com',
+      role: UserRole.ADMIN,
+    }, { expiresIn: 900 });
+
+    mockHttpService.get.mockReturnValue(
+      of({
+        data: {
+          id: orderId,
+          userId: ownerId,
+          totalAmount: '250.00',
+          currency: 'TRY',
+          status: 'confirmed',
+        },
+        status: 200,
+      }),
+    );
+
+    const initialPaymentCount = await paymentRepo.count();
+    const initialOutboxCount = await outboxRepo.count();
+
+    // Henüz ödeme oluşturulmadan başka kullanıcıların erişimini test et.
+    for (const role of Object.values(UserRole)) {
+      const otherToken = await jwtService.signAsync({
+        sub: otherUserId,
+        email: `${role}@example.com`,
+        role,
+      }, { expiresIn: 900 });
+
+      const res = await request(app.getHttpServer())
+        .post('/payments')
+        .set('Authorization', `Bearer ${otherToken}`)
+        .send({
+          orderId,
+          amount: 250,
+          currency: 'TRY',
+        })
+        .expect(404);
+
+      expect(res.body.message).toBe('Sipariş bulunamadı');
+    }
+
+    expect(await paymentRepo.count()).toBe(initialPaymentCount);
+    expect(await outboxRepo.count()).toBe(initialOutboxCount);
+
+    // Gerçek sipariş sahibi ödeme oluşturabilmeli.
+    const createRes = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        orderId,
+        amount: 250,
+        currency: 'TRY',
+      })
+      .expect(201);
+
+    const paymentId = createRes.body.id as string;
+
+    const originalPayment = await paymentRepo.findOneByOrFail({
+      id: paymentId,
+    });
+
+    expect(originalPayment.userId).toBe(ownerId);
+    expect(originalPayment.status).toBe(PaymentStatus.PENDING);
+    expect(originalPayment.failureReason).toBeNull();
+
+    // Tüm roller için mevcut ödeme sahipliğini doğrula.
+    for (const role of Object.values(UserRole)) {
+      const otherToken = await jwtService.signAsync({
+        sub: otherUserId,
+        email: `${role}@example.com`,
+        role,
+      }, { expiresIn: 900 });
+
+      // Başka kullanıcı mevcut ödeme kaydını alamamalı.
+      const existingRes = await request(app.getHttpServer())
+        .post('/payments')
+        .set('Authorization', `Bearer ${otherToken}`)
+        .send({
+          orderId,
+          amount: 250,
+          currency: 'TRY',
+        })
+        .expect(404);
+
+      expect(existingRes.body.message)
+        .toBe('Sipariş bulunamadı');
+
+      // Başarılı ve başarısız ödeme simülasyonları engellenmeli.
+      for (const result of [
+        PaymentProcessResult.SUCCESS,
+        PaymentProcessResult.FAILED,
+      ]) {
+        await request(app.getHttpServer())
+          .patch(`/payments/${paymentId}/process`)
+          .set('Authorization', `Bearer ${otherToken}`)
+          .send({
+            result,
+            failureReason: 'Yetkisiz işlem testi',
+          })
+          .expect(
+            role === UserRole.DEVELOPER ? 403 : 404,
+          );
+      }
+
+      // Body üzerinden kullanıcı kimliği değiştirilememeli.
+      await request(app.getHttpServer())
+        .post('/payments')
+        .set('Authorization', `Bearer ${otherToken}`)
+        .send({
+          orderId,
+          amount: 250,
+          currency: 'TRY',
+          userId: ownerId,
+        })
+        .expect(400);
+
+      // Gerçek veritabanında hiçbir değişiklik olmamalı.
+      const currentPayment = await paymentRepo.findOneByOrFail({
+        id: paymentId,
+      });
+
+      expect(currentPayment).toEqual(originalPayment);
+
+      expect(await paymentRepo.count())
+        .toBe(initialPaymentCount + 1);
+
+      expect(await outboxRepo.count())
+        .toBe(initialOutboxCount);
+
+      expect(await outboxRepo.countBy({
+        aggregateId: paymentId,
+      })).toBe(0);
+    }
+
+    // Ödeme işleme sırasında body ile sahiplik değiştirilememeli.
+    await request(app.getHttpServer())
+      .patch(`/payments/${paymentId}/process`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        result: PaymentProcessResult.FAILED,
+        failureReason: 'Manipülasyon testi',
+        userId: otherUserId,
+      })
+      .expect(400);
+
+    expect(await paymentRepo.findOneByOrFail({
+      id: paymentId,
+    })).toEqual(originalPayment);
+
+    expect(await outboxRepo.countBy({
+      aggregateId: paymentId,
+    })).toBe(0);
+
+    // Gerçek ödeme sahibi ödeme işlemini tamamlayabilmeli.
+    await request(app.getHttpServer())
+      .patch(`/payments/${paymentId}/process`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        result: PaymentProcessResult.SUCCESS,
+      })
+      .expect(200);
+
+    const processedPayment = await paymentRepo.findOneByOrFail({
+      id: paymentId,
+    });
+
+    expect(processedPayment.status).toBe(PaymentStatus.SUCCESS);
+    expect(processedPayment.userId).toBe(ownerId);
+    expect(processedPayment.failureReason).toBeNull();
+
+    // Başarılı ödeme için outbox kaydı oluşmamalı.
+    expect(await outboxRepo.countBy({
+      aggregateId: paymentId,
+    })).toBe(0);
+
+  }, 30_000);
 });

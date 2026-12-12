@@ -1,10 +1,12 @@
 import {
     ForbiddenException,
+    ExecutionContext,
 } from '@nestjs/common';
 
-import type { ExecutionContext } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { RolesGuard } from './roles.guard';
+import { UserRole } from '../enums/user-role.enum';
+import { ROLES_KEY } from '../decorators/roles.decorator';
 
 describe('RolesGuard', () => {
     let guard: RolesGuard;
@@ -13,13 +15,18 @@ describe('RolesGuard', () => {
         getAllAndOverride: jest.fn(),
     };
 
+    const handler = jest.fn();
+    class TestController { }
+
     const createContext = (role?: string) =>
         ({
-            getHandler: () => jest.fn(),
-            getClass: () => class TestController { },
+            getHandler: () => handler,
+            getClass: () => TestController,
             switchToHttp: () => ({
                 getRequest: () => ({
-                    user: role ? { role } : undefined,
+                    user: role === undefined
+                        ? undefined
+                        : { role },
                 }),
             }),
         }) as unknown as ExecutionContext;
@@ -35,52 +42,53 @@ describe('RolesGuard', () => {
     it('rol kısıtlaması yoksa izin vermeli', () => {
         reflector.getAllAndOverride.mockReturnValue(undefined);
 
-        const result = guard.canActivate(
-            createContext('developer'),
-        );
-
-        expect(result).toBe(true);
+        expect(
+            guard.canActivate(createContext(UserRole.DEVELOPER)),
+        ).toBe(true);
     });
 
-    it('admin yetkili endpoint erişimine izin vermeli', () => {
+    it('rol listesi boşsa izin vermeli', () => {
+        reflector.getAllAndOverride.mockReturnValue([]);
+
+        expect(
+            guard.canActivate(createContext(UserRole.DEVELOPER)),
+        ).toBe(true);
+    });
+
+    it.each([
+        UserRole.ADMIN,
+        UserRole.MANAGER,
+    ])('%s rolüne izin vermeli', (role) => {
         reflector.getAllAndOverride.mockReturnValue([
-            'admin',
-            'manager',
+            UserRole.ADMIN,
+            UserRole.MANAGER,
         ]);
 
-        const result = guard.canActivate(
-            createContext('admin'),
-        );
-
-        expect(result).toBe(true);
+        expect(
+            guard.canActivate(createContext(role)),
+        ).toBe(true);
     });
 
-    it('manager yetkili endpoint erişimine izin vermeli', () => {
+    it.each([
+        UserRole.DEVELOPER,
+        'unknown',
+        'ADMIN',
+        '',
+    ])('%s rolünün yetkisiz erişimini engellemeli', (role) => {
         reflector.getAllAndOverride.mockReturnValue([
-            'admin',
-            'manager',
-        ]);
-
-        const result = guard.canActivate(
-            createContext('manager'),
-        );
-
-        expect(result).toBe(true);
-    });
-
-    it('developer yetkisiz endpoint için 403 dönmeli', () => {
-        reflector.getAllAndOverride.mockReturnValue([
-            'admin',
-            'manager',
+            UserRole.ADMIN,
+            UserRole.MANAGER,
         ]);
 
         expect(() =>
-            guard.canActivate(createContext('developer')),
+            guard.canActivate(createContext(role)),
         ).toThrow(ForbiddenException);
     });
 
-    it('kullanıcı rolü yoksa 403 dönmeli', () => {
-        reflector.getAllAndOverride.mockReturnValue(['admin']);
+    it('kullanıcı bilgisi yoksa erişimi engellemeli', () => {
+        reflector.getAllAndOverride.mockReturnValue([
+            UserRole.ADMIN,
+        ]);
 
         expect(() =>
             guard.canActivate(createContext()),
@@ -89,15 +97,66 @@ describe('RolesGuard', () => {
 
     it('developer okuma yetkisine sahipse izin vermeli', () => {
         reflector.getAllAndOverride.mockReturnValue([
-            'admin',
-            'manager',
-            'developer',
+            UserRole.ADMIN,
+            UserRole.MANAGER,
+            UserRole.DEVELOPER,
         ]);
 
-        const result = guard.canActivate(
-            createContext('developer'),
+        expect(
+            guard.canActivate(createContext(UserRole.DEVELOPER)),
+        ).toBe(true);
+    });
+
+    it('metadata bilgisini doğru kaynaklardan okumalı', () => {
+        reflector.getAllAndOverride.mockReturnValue([
+            UserRole.ADMIN,
+        ]);
+
+        guard.canActivate(createContext(UserRole.ADMIN));
+
+        expect(reflector.getAllAndOverride).toHaveBeenCalledWith(
+            ROLES_KEY,
+            [handler, TestController],
+        );
+    });
+
+    it('metot seviyesindeki rol controller rolünden öncelikli olmalı', () => {
+        class RoleTestController {
+            updateStatus() { }
+        }
+
+        Reflect.defineMetadata(
+            ROLES_KEY,
+            [UserRole.ADMIN],
+            RoleTestController,
         );
 
-        expect(result).toBe(true);
+        Reflect.defineMetadata(
+            ROLES_KEY,
+            [UserRole.MANAGER],
+            RoleTestController.prototype.updateStatus,
+        );
+
+        const realGuard = new RolesGuard(new Reflector());
+
+        const makeContext = (role: UserRole) =>
+            ({
+                getHandler: () =>
+                    RoleTestController.prototype.updateStatus,
+                getClass: () => RoleTestController,
+                switchToHttp: () => ({
+                    getRequest: () => ({
+                        user: { role },
+                    }),
+                }),
+            }) as unknown as ExecutionContext;
+
+        expect(
+            realGuard.canActivate(makeContext(UserRole.MANAGER)),
+        ).toBe(true);
+
+        expect(() =>
+            realGuard.canActivate(makeContext(UserRole.ADMIN)),
+        ).toThrow(ForbiddenException);
     });
 });

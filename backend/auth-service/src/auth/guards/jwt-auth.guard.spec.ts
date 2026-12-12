@@ -35,19 +35,21 @@ describe('JwtAuthGuard', () => {
     const { context } = createContext();
 
     await expect(guard.canActivate(context)).rejects.toThrow(
-      new UnauthorizedException('Token gerekli'),
+      new UnauthorizedException('Token bulunamadı'),
     );
   });
 
   it('Bearer dışında bir şema veya boş token gönderilirse UnauthorizedException fırlatmalı', async () => {
     const { context: basicCtx } = createContext('Basic abc123');
+
     await expect(guard.canActivate(basicCtx)).rejects.toThrow(
-      new UnauthorizedException('Token gerekli'),
+      new UnauthorizedException('Geçersiz token formatı'),
     );
 
     const { context: emptyBearerCtx } = createContext('Bearer ');
+
     await expect(guard.canActivate(emptyBearerCtx)).rejects.toThrow(
-      new UnauthorizedException('Token gerekli'),
+      new UnauthorizedException('Geçersiz token formatı'),
     );
   });
 

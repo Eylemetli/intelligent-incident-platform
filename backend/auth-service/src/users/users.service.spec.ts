@@ -8,14 +8,27 @@ import { User, UserRole } from './entities/user.entity';
 describe('UsersService', () => {
   let service: UsersService;
 
+  const queryBuilder = {
+    addSelect: jest.fn(),
+    where: jest.fn(),
+    getOne: jest.fn(),
+  };
+
   const repository = {
     findOne: jest.fn(),
     create: jest.fn(),
     save: jest.fn(),
+    createQueryBuilder: jest.fn(),
   };
 
   beforeEach(async () => {
     jest.resetAllMocks();
+
+    // QueryBuilder zincirini taklit et.
+    queryBuilder.addSelect.mockReturnThis();
+    queryBuilder.where.mockReturnThis();
+
+    repository.createQueryBuilder.mockReturnValue(queryBuilder);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -66,11 +79,50 @@ describe('UsersService', () => {
       expect(createPayload.name).toBe('Eylem Test');
       expect(createPayload.email).toBe('eylem.test@example.com');
       expect(createPayload.passwordHash).not.toBe(dto.password);
-      expect(createPayload.passwordHash).toMatch(/^\$argon2/);
+      // Algoritmayı ve güvenlik parametrelerini doğrula.
+      // Algoritmayı ve sürümünü doğrula.
+      expect(createPayload.name).toBe('Eylem Test');
+      expect(createPayload.email).toBe('eylem.test@example.com');
+      expect(createPayload.passwordHash).not.toBe(dto.password);
+
+      // Algoritmayı ve sürümünü doğrula.
+      expect(createPayload.passwordHash).toMatch(
+        /^\$argon2id\$v=19\$/,
+      );
+
+      // Parametreleri sıralamadan bağımsız olarak doğrula.
+      const hashParameters = Object.fromEntries(
+        createPayload.passwordHash
+          .split('$')[3]
+          .split(',')
+          .map((parameter) => parameter.split('=')),
+      );
+
+      expect(hashParameters).toEqual({
+        m: '65536',
+        t: '3',
+        p: '4',
+      });
+
+      // Hash çıktısının 32 bayt olduğunu doğrula.
+      const hashParts = createPayload.passwordHash.split('$');
+
+      expect(Buffer.from(hashParts[5], 'base64').length).toBe(32);
+
+      // Doğru şifreyi doğrula.
       expect(
         await argon2.verify(createPayload.passwordHash, dto.password),
       ).toBe(true);
 
+      // Yanlış şifrenin reddedildiğini doğrula.
+      expect(
+        await argon2.verify(
+          createPayload.passwordHash,
+          'WrongPassword123!',
+        ),
+      ).toBe(false);
+
+      // Kullanıcı oluşturma sonucunu doğrula.
       expect(result).toEqual({
         id: '550e8400-e29b-41d4-a716-446655440000',
         name: 'Eylem Test',
@@ -78,7 +130,10 @@ describe('UsersService', () => {
         role: UserRole.DEVELOPER,
         createdAt,
       });
+
+      // Hassas bilgilerin API cevabında bulunmadığını doğrula.
       expect(result).not.toHaveProperty('passwordHash');
+      expect(result).not.toHaveProperty('password');
     });
 
     it('aynı e-posta zaten kayıtlıysa ConflictException fırlatmalı', async () => {
@@ -113,30 +168,88 @@ describe('UsersService', () => {
 
       await expect(service.create(dto)).rejects.toBe(dbError);
     });
+
+    it('aynı şifre için farklı salt ve hash üretmeli', async () => {
+      repository.findOne.mockResolvedValue(null);
+      repository.create.mockImplementation((input) => input);
+
+      repository.save.mockImplementation(async (user) => ({
+        ...user,
+        role: UserRole.DEVELOPER,
+        createdAt: new Date(),
+      }));
+
+      await service.create({
+        ...dto,
+        email: 'first@example.com',
+      });
+
+      await service.create({
+        ...dto,
+        email: 'second@example.com',
+      });
+
+      const firstHash =
+        repository.create.mock.calls[0][0].passwordHash;
+
+      const secondHash =
+        repository.create.mock.calls[1][0].passwordHash;
+
+      // Aynı şifre için farklı hash üretilmeli.
+      expect(firstHash).not.toBe(secondHash);
+
+      // Salt değerleri farklı olmalı.
+      const firstSalt = firstHash.split('$')[4];
+      const secondSalt = secondHash.split('$')[4];
+
+      expect(firstSalt).not.toBe(secondSalt);
+
+      // Her iki hash de orijinal şifreyle doğrulanabilmeli.
+      expect(await argon2.verify(firstHash, dto.password)).toBe(true);
+      expect(await argon2.verify(secondHash, dto.password)).toBe(true);
+    });
   });
 
   describe('findByEmail', () => {
-    it('e-postayı trim ve lowercase yaparak aramalı', async () => {
+    it('e-postayı normalize ederek passwordHash alanıyla birlikte aramalı', async () => {
       const user = {
         id: '550e8400-e29b-41d4-a716-446655440000',
         email: 'user@example.com',
+        passwordHash: 'test-password-hash',
       } as User;
 
-      repository.findOne.mockResolvedValue(user);
+      queryBuilder.getOne.mockResolvedValue(user);
 
       const result = await service.findByEmail('  USER@Example.com ');
 
-      expect(repository.findOne).toHaveBeenCalledWith({
-        where: { email: 'user@example.com' },
-      });
+      expect(repository.createQueryBuilder)
+        .toHaveBeenCalledWith('user');
+
+      // Gizlenen şifre hashinin login sorgusuna eklendiğini doğrula.
+      expect(queryBuilder.addSelect)
+        .toHaveBeenCalledWith('user.passwordHash');
+
+      expect(queryBuilder.where).toHaveBeenCalledWith(
+        'user.email = :email',
+        { email: 'user@example.com' },
+      );
+
+      expect(queryBuilder.getOne).toHaveBeenCalledTimes(1);
       expect(result).toBe(user);
+      expect(result?.passwordHash).toBe('test-password-hash');
     });
 
     it('kullanıcı bulunamazsa null döndürmeli', async () => {
-      repository.findOne.mockResolvedValue(null);
+      queryBuilder.getOne.mockResolvedValue(null);
 
       const result = await service.findByEmail('missing@example.com');
 
+      expect(queryBuilder.where).toHaveBeenCalledWith(
+        'user.email = :email',
+        { email: 'missing@example.com' },
+      );
+
+      expect(queryBuilder.getOne).toHaveBeenCalledTimes(1);
       expect(result).toBeNull();
     });
   });

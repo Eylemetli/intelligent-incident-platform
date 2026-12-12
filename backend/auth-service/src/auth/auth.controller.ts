@@ -8,6 +8,7 @@ import type { AuthenticatedRequest } from './interfaces/authenticated-request.in
 import { Roles } from './decorators/roles.decorator';
 import { RolesGuard } from './guards/roles.guard';
 import { UserRole } from '../users/entities/user.entity';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 
 @Controller('auth')
 export class AuthController {
@@ -15,6 +16,13 @@ export class AuthController {
 
     @Post('login')
     @HttpCode(HttpStatus.OK)
+    @UseGuards(ThrottlerGuard)
+    @Throttle({
+        default: {
+            limit: 10,
+            ttl: 60_000,
+        },
+    })
     login(@Body() dto: LoginDto) {
         return this.authService.login(dto);
     }

@@ -7,7 +7,8 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { AppModule } from '../app.module';
+import { UserRole } from '../auth/enums/user-role.enum';
+
 import { Order, OrderStatus } from './entities/order.entity';
 
 describe('Order Service HTTP Integration', () => {
@@ -42,7 +43,21 @@ describe('Order Service HTTP Integration', () => {
     ),
   };
 
+  const originalEnv = { ...process.env };
+
   beforeAll(async () => {
+    // Test ortamına ait yapılandırma değerleri.
+    Object.assign(process.env, {
+      PORT: '3002',
+      DB_HOST: 'localhost',
+      DB_PORT: '5432',
+      DB_USERNAME: 'test',
+      DB_PASSWORD: 'test',
+      DB_DATABASE: 'test_order_db',
+      JWT_SECRET: 'integration-test-jwt-secret-key-order',
+    });
+
+    const { AppModule } = await import('../app.module.js');
     const mockConfigService = {
       getOrThrow: jest.fn((key: string) => {
         const values: Record<string, string> = {
@@ -51,7 +66,7 @@ describe('Order Service HTTP Integration', () => {
           DB_USERNAME: 'test',
           DB_PASSWORD: 'test',
           DB_DATABASE: 'test_order_db',
-          JWT_SECRET: 'shared-platform-jwt-secret',
+          JWT_SECRET: 'integration-test-jwt-secret-key-order',
         };
         return values[key];
       }),
@@ -91,7 +106,11 @@ describe('Order Service HTTP Integration', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    try {
+      await app?.close();
+    } finally {
+      process.env = originalEnv;
+    }
   });
 
   it('Auth -> Order oluşturma, listeleme, onaylama, iptal ve sahiplik kurallarını uçtan uca doğrulamalı', async () => {
@@ -102,17 +121,19 @@ describe('Order Service HTTP Integration', () => {
       sub: adminId,
       email: 'admin@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
+
     const devToken = await jwtService.signAsync({
       sub: adminId,
       email: 'dev@example.com',
       role: 'developer',
-    });
+    }, { expiresIn: 900 });
+
     const otherToken = await jwtService.signAsync({
       sub: otherUserId,
       email: 'other@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
 
     // Token olmadan erişim reddedilmeli.
     await request(app.getHttpServer()).get('/orders').expect(401);
@@ -160,6 +181,23 @@ describe('Order Service HTTP Integration', () => {
       .set('Authorization', `Bearer ${devToken}`)
       .expect(403);
 
+    // Yetkisiz istek sipariş durumunu değiştirmemeli.
+    expect(ordersStore.get(orderId)?.status)
+      .toBe(OrderStatus.PENDING);
+
+    // Yalnızca ilk sipariş oluşturma işlemi save çağırmış olmalı.
+    expect(mockOrderRepository.save).toHaveBeenCalledTimes(1);
+
+    // Token olmadan sipariş onaylanamamalı.
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .expect(401);
+
+    expect(ordersStore.get(orderId)?.status)
+      .toBe(OrderStatus.PENDING);
+
+    expect(mockOrderRepository.save).toHaveBeenCalledTimes(1);
+
     // Admin rolü onaylayabilmeli (200) -> tekrar onay 409 dönmeli.
     const confirmRes = await request(app.getHttpServer())
       .patch(`/orders/${orderId}/confirm`)
@@ -191,5 +229,158 @@ describe('Order Service HTTP Integration', () => {
       .get('/metrics')
       .expect(200);
     expect(metricsRes.text).toContain('http_requests_total');
+  });
+
+  it('manager kendi siparişini oluşturabilmeli ve onaylayabilmeli', async () => {
+    const userId = randomUUID();
+
+    const managerToken = await jwtService.signAsync({
+      sub: userId,
+      email: 'manager@example.com',
+      role: 'manager',
+    }, { expiresIn: 900 });
+
+    const createRes = await request(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({
+        totalAmount: 250,
+        currency: 'TRY',
+      })
+      .expect(201);
+
+    const orderId = createRes.body.id as string;
+
+    expect(createRes.body.status).toBe(OrderStatus.PENDING);
+
+    // Manager kendi siparişini onaylayabilmeli.
+    const confirmRes = await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${managerToken}`)
+      .expect(200);
+
+    expect(confirmRes.body.status)
+      .toBe(OrderStatus.CONFIRMED);
+
+    expect(ordersStore.get(orderId)?.status)
+      .toBe(OrderStatus.CONFIRMED);
+  });
+
+  it.each([
+    UserRole.ADMIN,
+    UserRole.MANAGER,
+    UserRole.DEVELOPER,
+  ])('%s başka kullanıcının siparişine erişememeli', async (role) => {
+    const ownerId = randomUUID();
+    const otherUserId = randomUUID();
+
+    const ownerToken = await jwtService.signAsync({
+      sub: ownerId,
+      email: 'owner@example.com',
+      role: UserRole.ADMIN,
+    }, { expiresIn: 900 });
+
+    const otherToken = await jwtService.signAsync({
+      sub: otherUserId,
+      email: 'other@example.com',
+      role,
+    }, { expiresIn: 900 });
+
+    // Sipariş sahibi kendi siparişini oluşturur.
+    const createRes = await request(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        totalAmount: 250,
+        currency: 'TRY',
+      })
+      .expect(201);
+
+    const orderId = createRes.body.id as string;
+
+    expect(createRes.body.userId).toBe(ownerId);
+
+    const originalOrder = {
+      ...ordersStore.get(orderId)!,
+    };
+
+    // Diğer kullanıcı yalnızca kendi siparişlerini görebilmeli.
+    const listRes = await request(app.getHttpServer())
+      .get('/orders')
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(200);
+
+    expect(listRes.body).toEqual([]);
+
+    // Başkasının sipariş detayına erişememeli.
+    await request(app.getHttpServer())
+      .get(`/orders/${orderId}`)
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(404);
+
+    // Başkasının siparişini iptal edememeli.
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(404);
+
+    // Developer rol kontrolünden, diğer roller sahiplikten reddedilir.
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(role === UserRole.DEVELOPER ? 403 : 404);
+
+    // Yetkisiz işlemler sipariş kaydını değiştirmemeli.
+    expect(ordersStore.get(orderId)).toEqual(originalOrder);
+
+    expect(ordersStore.size).toBe(1);
+
+    expect(mockOrderRepository.save)
+      .toHaveBeenCalledTimes(1);
+  });
+
+  it('body üzerinden sipariş sahibi manipülasyonunu engellemeli', async () => {
+    const userId = randomUUID();
+    const otherUserId = randomUUID();
+
+    const token = await jwtService.signAsync({
+      sub: userId,
+      email: 'developer@example.com',
+      role: UserRole.DEVELOPER,
+    }, { expiresIn: 900 });
+
+    // Başka kullanıcı adına sipariş oluşturma girişimi.
+    await request(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        totalAmount: 250,
+        currency: 'TRY',
+        userId: otherUserId,
+      })
+      .expect(400);
+
+    expect(mockOrderRepository.create)
+      .not.toHaveBeenCalled();
+
+    expect(mockOrderRepository.save)
+      .not.toHaveBeenCalled();
+
+    expect(ordersStore.size).toBe(0);
+
+    // Normal istekte sipariş sahibi JWT üzerinden atanmalı.
+    const createRes = await request(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        totalAmount: 250,
+        currency: 'TRY',
+      })
+      .expect(201);
+
+    expect(createRes.body.userId).toBe(userId);
+
+    expect(ordersStore.get(createRes.body.id)?.userId)
+      .toBe(userId);
   });
 });

@@ -13,6 +13,7 @@ export class CreateUserDto {
     name: string;
 
     @IsEmail()
+    @MaxLength(255)
     email: string;
 
     @IsString()

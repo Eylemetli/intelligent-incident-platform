@@ -31,7 +31,7 @@ describe('InternalServiceGuard', () => {
 
   it('x-service-key header yoksa UnauthorizedException fırlatmalı', () => {
     expect(() => guard.canActivate(createContext(undefined))).toThrow(
-      new UnauthorizedException('Servis anahtarı bulunamadı'),
+      new UnauthorizedException('Geçersiz servis anahtarı'),
     );
   });
 
@@ -53,6 +53,21 @@ describe('InternalServiceGuard', () => {
     );
     expect(configService.getOrThrow).toHaveBeenCalledWith(
       'INTERNAL_SERVICE_KEY',
+    );
+  });
+
+  it.each([
+    '',
+    '   ',
+    'super-secret-internal-key, wrong-key',
+    'super-secret-internal-key, super-secret-internal-key',
+    ' super-secret-internal-key',
+    'super-secret-internal-key ',
+  ])('geçersiz header değerini reddetmeli: "%s"', (key) => {
+    expect(() =>
+      guard.canActivate(createContext(key)),
+    ).toThrow(
+      new UnauthorizedException('Geçersiz servis anahtarı'),
     );
   });
 });

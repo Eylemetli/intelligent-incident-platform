@@ -20,6 +20,7 @@ import { IncidentsController } from './incidents.controller';
 import { IncidentsService } from './incidents.service';
 import { InternalIncidentsController } from './internal-incidents.controller';
 import { MonitoringAlertsController } from './monitoring-alerts.controller';
+import { UserRole } from '../auth/enums/user-role.enum';
 
 describe('Incidents Controllers & DTOs', () => {
   let incidentsController: IncidentsController;
@@ -103,20 +104,46 @@ describe('Incidents Controllers & DTOs', () => {
     ).toEqual(expect.objectContaining({ status: IncidentStatus.RESOLVED }));
 
     expect(
-      Reflect.getMetadata(ROLES_KEY, IncidentsController.prototype.create),
-    ).toEqual(['admin', 'manager']);
+      Reflect.getMetadata(
+        ROLES_KEY,
+        IncidentsController.prototype.create,
+      ),
+    ).toEqual([
+      UserRole.ADMIN,
+      UserRole.MANAGER,
+    ]);
+
     expect(
-      Reflect.getMetadata(ROLES_KEY, IncidentsController.prototype.findAll),
-    ).toEqual(['admin', 'manager', 'developer']);
+      Reflect.getMetadata(
+        ROLES_KEY,
+        IncidentsController.prototype.findAll,
+      ),
+    ).toEqual([
+      UserRole.ADMIN,
+      UserRole.MANAGER,
+      UserRole.DEVELOPER,
+    ]);
+
     expect(
-      Reflect.getMetadata(ROLES_KEY, IncidentsController.prototype.findOne),
-    ).toEqual(['admin', 'manager', 'developer']);
+      Reflect.getMetadata(
+        ROLES_KEY,
+        IncidentsController.prototype.findOne,
+      ),
+    ).toEqual([
+      UserRole.ADMIN,
+      UserRole.MANAGER,
+      UserRole.DEVELOPER,
+    ]);
+
     expect(
       Reflect.getMetadata(
         ROLES_KEY,
         IncidentsController.prototype.updateStatus,
       ),
-    ).toEqual(['admin', 'manager']);
+    ).toEqual([
+      UserRole.ADMIN,
+      UserRole.MANAGER,
+    ]);
   });
 
   it('InternalIncidentsController APPLICATION kaynağıyla create çağırmalı', async () => {

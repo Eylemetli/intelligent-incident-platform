@@ -10,6 +10,7 @@ import { LoginDto } from './dto/login.dto';
 import { ROLES_KEY } from './decorators/roles.decorator';
 import { UserRole } from '../users/entities/user.entity';
 import type { AuthenticatedRequest } from './interfaces/authenticated-request.interface';
+import { ThrottlerModule } from '@nestjs/throttler';
 
 describe('AuthController', () => {
   let controller: AuthController;
@@ -22,6 +23,15 @@ describe('AuthController', () => {
     jest.resetAllMocks();
 
     const module: TestingModule = await Test.createTestingModule({
+      imports: [
+        ThrottlerModule.forRoot([
+          {
+            name: 'default',
+            ttl: 60_000,
+            limit: 10,
+          },
+        ]),
+      ],
       controllers: [AuthController],
       providers: [
         {

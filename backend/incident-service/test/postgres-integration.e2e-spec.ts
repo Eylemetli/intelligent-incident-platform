@@ -6,7 +6,6 @@ import { randomUUID } from 'node:crypto';
 import { Client } from 'pg';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { AppModule } from '../src/app.module';
 import {
   Incident,
   IncidentSeverity,
@@ -31,7 +30,7 @@ describe('Incident Service PostgreSQL & Notification Queue Integration (Isolated
     INTERNAL_SERVICE_KEY: process.env.INTERNAL_SERVICE_KEY,
   };
 
-  const internalKey = 'pg-incident-internal-key';
+  const internalKey = 'pg-internal-key-test-only-123456789';
   let app: INestApplication;
   let jwtService: JwtService;
   let dataSource: DataSource;
@@ -85,13 +84,19 @@ describe('Incident Service PostgreSQL & Notification Queue Integration (Isolated
     await migrationDs.runMigrations();
     await migrationDs.destroy();
 
+    // Geçici test veritabanı ve test anahtarları
     process.env.DB_DATABASE = testDbName;
-    process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret';
+    process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret-test-only';
     process.env.INTERNAL_SERVICE_KEY = internalKey;
+
+    // Environment hazırlandıktan sonra modülü yükle
+    const { AppModule } = await import('../src/app.module.js');
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
+    const appDataSource = moduleFixture.get(DataSource);
+    expect(appDataSource.options.database).toBe(testDbName);
 
     app = moduleFixture.createNestApplication();
     app.useGlobalPipes(
@@ -112,7 +117,11 @@ describe('Incident Service PostgreSQL & Notification Queue Integration (Isolated
       await app.close();
     }
     Object.entries(originalEnv).forEach(([k, v]) => {
-      if (v !== undefined) process.env[k] = v;
+      if (v !== undefined) {
+        process.env[k] = v;
+      } else {
+        delete process.env[k];
+      }
     });
     if (adminClient) {
       await adminClient.query(
@@ -129,7 +138,7 @@ describe('Incident Service PostgreSQL & Notification Queue Integration (Isolated
       sub: '550e8400-e29b-41d4-a716-446655440500',
       email: 'admin@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
 
     // 1. Eşzamanlı application eventId idempotency.
     const eventId = randomUUID();

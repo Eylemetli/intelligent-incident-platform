@@ -9,12 +9,24 @@ import { UsersModule } from './users/users.module';
 import { AuthModule } from './auth/auth.module';
 import { HealthModule } from './health/health.module';
 import { MetricsModule } from './metrics/metrics.module';
+import { envValidationSchema } from './config/env.validation';
+import { ThrottlerModule } from '@nestjs/throttler';
+
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
+      validationSchema: envValidationSchema,
     }),
+
+    ThrottlerModule.forRoot([
+      {
+        name: 'default',
+        ttl: 60_000,
+        limit: 10,
+      },
+    ]),
 
     TypeOrmModule.forRootAsync({
       inject: [ConfigService],

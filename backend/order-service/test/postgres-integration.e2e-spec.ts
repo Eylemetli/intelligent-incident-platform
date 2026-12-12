@@ -5,9 +5,10 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { Client } from 'pg';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { AppModule } from '../src/app.module';
 import { Order, OrderStatus } from '../src/orders/entities/order.entity';
 import { CreateOrdersTable1793709965597 } from '../src/database/migrations/1793709965597-CreateOrdersTable';
+import { randomUUID } from 'crypto';
+import { UserRole } from '../src/auth/enums/user-role.enum';
 
 describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
   const testDbName = `iip_test_order_${Date.now()}`;
@@ -60,12 +61,20 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
     await ds.runMigrations();
     await ds.destroy();
 
+    // Geçici test veritabanının kullanılmasını sağla
     process.env.DB_DATABASE = testDbName;
-    process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret';
+    process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret-test-only';
+
+    // Environment hazırlandıktan sonra AppModule yüklenir
+    const { AppModule } = await import('../src/app.module.js');
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
+
+    // Bağlanılan veritabanını doğrula
+    const appDataSource = moduleFixture.get(DataSource);
+    expect(appDataSource.options.database).toBe(testDbName);
 
     app = moduleFixture.createNestApplication();
     app.useGlobalPipes(
@@ -85,9 +94,14 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
     }
     if (originalDbName !== undefined) {
       process.env.DB_DATABASE = originalDbName;
+    } else {
+      delete process.env.DB_DATABASE;
     }
+
     if (originalJwtSecret !== undefined) {
       process.env.JWT_SECRET = originalJwtSecret;
+    } else {
+      delete process.env.JWT_SECRET;
     }
     if (adminClient) {
       await adminClient.query(
@@ -107,12 +121,13 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
       sub: ownerId,
       email: 'owner@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
+
     const otherToken = await jwtService.signAsync({
       sub: otherId,
       email: 'other@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
 
     const createRes = await request(app.getHttpServer())
       .post('/orders')
@@ -145,5 +160,111 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
       .get('/health/ready')
       .expect(200);
     expect(readyRes.body.status).toBe('ok');
+  });
+
+  it('gerçek PostgreSQL üzerinde kaynak sahipliğini ve veri bütünlüğünü korumalı', async () => {
+    const ownerId = randomUUID();
+    const otherUserId = randomUUID();
+
+    const ownerToken = await jwtService.signAsync({
+      sub: ownerId,
+      email: 'owner-security@example.com',
+      role: UserRole.ADMIN,
+    }, { expiresIn: 900 });
+
+    const repository = app
+      .get(DataSource)
+      .getRepository(Order);
+
+    // Yalnızca geçici test veritabanında çalıştığımızı doğrula.
+    expect(app.get(DataSource).options.database)
+      .toBe(testDbName);
+
+    const createRes = await request(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        totalAmount: 500,
+        currency: 'TRY',
+      })
+      .expect(201);
+
+    const orderId = createRes.body.id as string;
+
+    const originalOrder = await repository.findOneByOrFail({
+      id: orderId,
+    });
+
+    expect(originalOrder.userId).toBe(ownerId);
+    expect(originalOrder.status).toBe(OrderStatus.PENDING);
+
+    const originalCount = await repository.count();
+
+    // Her rol için sahiplik güvenliğini doğrula.
+    for (const role of Object.values(UserRole)) {
+      const otherToken = await jwtService.signAsync({
+        sub: otherUserId,
+        email: `${role}@example.com`,
+        role,
+      }, { expiresIn: 900 });
+
+      const listRes = await request(app.getHttpServer())
+        .get('/orders')
+        .set('Authorization', `Bearer ${otherToken}`)
+        .expect(200);
+
+      expect(listRes.body).toEqual([]);
+
+      await request(app.getHttpServer())
+        .get(`/orders/${orderId}`)
+        .set('Authorization', `Bearer ${otherToken}`)
+        .expect(404);
+
+      await request(app.getHttpServer())
+        .patch(`/orders/${orderId}/cancel`)
+        .set('Authorization', `Bearer ${otherToken}`)
+        .expect(404);
+
+      await request(app.getHttpServer())
+        .patch(`/orders/${orderId}/confirm`)
+        .set('Authorization', `Bearer ${otherToken}`)
+        .expect(role === UserRole.DEVELOPER ? 403 : 404);
+
+      // Başka kullanıcı adına sipariş oluşturulamamalı.
+      await request(app.getHttpServer())
+        .post('/orders')
+        .set('Authorization', `Bearer ${otherToken}`)
+        .send({
+          totalAmount: 100,
+          currency: 'TRY',
+          userId: ownerId,
+        })
+        .expect(400);
+
+      // Her yetkisiz işlem grubundan sonra gerçek DB kontrolü.
+      const currentOrder = await repository.findOneByOrFail({
+        id: orderId,
+      });
+
+      expect(currentOrder).toEqual(originalOrder);
+
+      expect(await repository.count())
+        .toBe(originalCount);
+    }
+
+    // Gerçek sipariş sahibi işlem yapabilmeli.
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+
+    const confirmedOrder = await repository.findOneByOrFail({
+      id: orderId,
+    });
+
+    expect(confirmedOrder.status)
+      .toBe(OrderStatus.CONFIRMED);
+
+    expect(confirmedOrder.userId).toBe(ownerId);
   });
 });

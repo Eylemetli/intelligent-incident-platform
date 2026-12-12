@@ -444,4 +444,363 @@ describe('Cross-Service End-to-End Integration (4 Live Services + Isolated Postg
       }),
     );
   }, 45_000);
+
+  it('gerçek servisler arasında kaynak sahipliğini korumalı', async () => {
+    const authUrl = 'http://127.0.0.1:3111';
+    const orderUrl = 'http://127.0.0.1:3112';
+    const paymentUrl = 'http://127.0.0.1:3113';
+    const incidentUrl = 'http://127.0.0.1:3114';
+
+    const password = 'StrongPassword123!';
+
+    const authDbClient = new Client({
+      host,
+      port: dbPort,
+      user: dbUser,
+      password: dbPassword,
+      database: services[0].dbName,
+    });
+
+    const payDbClient = new Client({
+      host,
+      port: dbPort,
+      user: dbUser,
+      password: dbPassword,
+      database: services[3].dbName,
+    });
+
+    try {
+      await authDbClient.connect();
+      await payDbClient.connect();
+
+      // Gerçek Auth Service üzerinden test kullanıcısı oluştur.
+      const createUser = async (
+        name: string,
+        role: 'admin' | 'manager' | 'developer',
+      ) => {
+        const email = `${name}.${suffix}@example.com`;
+
+        const registerRes = await fetch(
+          `${authUrl}/users/register`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              name,
+              email,
+              password,
+            }),
+          },
+        );
+
+        expect(registerRes.status).toBe(201);
+
+        // Rol değişikliği yalnızca izole test DB'sinde yapılır.
+        const updated = await authDbClient.query(
+          'UPDATE users SET role = $1 WHERE email = $2 RETURNING id',
+          [role, email],
+        );
+
+        expect(updated.rowCount).toBe(1);
+
+        const loginRes = await fetch(
+          `${authUrl}/auth/login`,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              email,
+              password,
+            }),
+          },
+        );
+
+        expect(loginRes.status).toBe(200);
+
+        const login = await loginRes.json() as {
+          accessToken: string;
+        };
+
+        expect(login.accessToken).toBeTruthy();
+
+        return {
+          id: updated.rows[0].id as string,
+          token: login.accessToken,
+          role,
+        };
+      };
+
+      const owner = await createUser(
+        'ownership-owner',
+        'admin',
+      );
+
+      const otherUsers = [
+        await createUser('ownership-admin', 'admin'),
+        await createUser('ownership-manager', 'manager'),
+        await createUser('ownership-developer', 'developer'),
+      ];
+
+      const headers = (token: string) => ({
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      });
+
+      // Gerçek sipariş sahibi sipariş oluşturur.
+      const orderRes = await fetch(`${orderUrl}/orders`, {
+        method: 'POST',
+        headers: headers(owner.token),
+        body: JSON.stringify({
+          totalAmount: 350,
+          currency: 'TRY',
+        }),
+      });
+
+      expect(orderRes.status).toBe(201);
+
+      const order = await orderRes.json() as {
+        id: string;
+        userId: string;
+      };
+
+      expect(order.userId).toBe(owner.id);
+
+      const confirmRes = await fetch(
+        `${orderUrl}/orders/${order.id}/confirm`,
+        {
+          method: 'PATCH',
+          headers: headers(owner.token),
+        },
+      );
+
+      expect(confirmRes.status).toBe(200);
+
+      const paymentBody = {
+        orderId: order.id,
+        amount: 350,
+        currency: 'TRY',
+      };
+
+      // Henüz ödeme yokken başka kullanıcıların erişimini engelle.
+      for (const other of otherUsers) {
+        expect(other.id).not.toBe(owner.id);
+
+        const orderDetail = await fetch(
+          `${orderUrl}/orders/${order.id}`,
+          {
+            headers: headers(other.token),
+          },
+        );
+
+        expect(orderDetail.status).toBe(404);
+
+        const createPaymentRes = await fetch(
+          `${paymentUrl}/payments`,
+          {
+            method: 'POST',
+            headers: headers(other.token),
+            body: JSON.stringify(paymentBody),
+          },
+        );
+
+        expect(createPaymentRes.status).toBe(404);
+
+        expect(await createPaymentRes.json())
+          .toEqual(expect.objectContaining({
+            message: 'Sipariş bulunamadı',
+          }));
+      }
+
+      // Yetkisiz istekler ödeme oluşturmamalı.
+      const beforePayment = await payDbClient.query(
+        'SELECT id FROM payments WHERE order_id = $1',
+        [order.id],
+      );
+
+      expect(beforePayment.rows).toHaveLength(0);
+
+      // Gerçek sipariş sahibi ödeme oluşturabilmeli.
+      const paymentRes = await fetch(
+        `${paymentUrl}/payments`,
+        {
+          method: 'POST',
+          headers: headers(owner.token),
+          body: JSON.stringify(paymentBody),
+        },
+      );
+
+      expect(paymentRes.status).toBe(201);
+
+      const payment = await paymentRes.json() as {
+        id: string;
+        userId: string;
+        status: string;
+      };
+
+      expect(payment.userId).toBe(owner.id);
+      expect(payment.status).toBe('pending');
+
+      const originalPayment = await payDbClient.query(
+        'SELECT * FROM payments WHERE id = $1',
+        [payment.id],
+      );
+
+      expect(originalPayment.rows).toHaveLength(1);
+
+      // Ödeme oluşturulduktan sonra sahiplik kontrolü devam etmeli.
+      for (const other of otherUsers) {
+        const existingRes = await fetch(
+          `${paymentUrl}/payments`,
+          {
+            method: 'POST',
+            headers: headers(other.token),
+            body: JSON.stringify(paymentBody),
+          },
+        );
+
+        expect(existingRes.status).toBe(404);
+
+        expect(await existingRes.json())
+          .toEqual(expect.objectContaining({
+            message: 'Sipariş bulunamadı',
+          }));
+
+        // Başka kullanıcı ödemeyi başarılı veya başarısız yapamamalı.
+        for (const result of ['success', 'failed']) {
+          const processRes = await fetch(
+            `${paymentUrl}/payments/${payment.id}/process`,
+            {
+              method: 'PATCH',
+              headers: headers(other.token),
+              body: JSON.stringify({
+                result,
+                failureReason: 'Unauthorized ownership test',
+              }),
+            },
+          );
+
+          expect(processRes.status).toBe(
+            other.role === 'developer' ? 403 : 404,
+          );
+        }
+
+        // Body üzerinden kullanıcı kimliği manipülasyonu.
+        const manipulatedRes = await fetch(
+          `${paymentUrl}/payments`,
+          {
+            method: 'POST',
+            headers: headers(other.token),
+            body: JSON.stringify({
+              ...paymentBody,
+              userId: owner.id,
+            }),
+          },
+        );
+
+        expect(manipulatedRes.status).toBe(400);
+
+        const currentPayment = await payDbClient.query(
+          'SELECT * FROM payments WHERE id = $1',
+          [payment.id],
+        );
+
+        expect(currentPayment.rows)
+          .toEqual(originalPayment.rows);
+
+        const outboxCheck = await payDbClient.query(
+          'SELECT id FROM outbox_events WHERE aggregate_id = $1',
+          [payment.id],
+        );
+
+        expect(outboxCheck.rows).toHaveLength(0);
+      }
+
+      // Ödeme işleme sırasında sahiplik manipülasyonu.
+      const manipulatedProcess = await fetch(
+        `${paymentUrl}/payments/${payment.id}/process`,
+        {
+          method: 'PATCH',
+          headers: headers(owner.token),
+          body: JSON.stringify({
+            result: 'failed',
+            failureReason: 'Manipulation test',
+            userId: otherUsers[0].id,
+          }),
+        },
+      );
+
+      expect(manipulatedProcess.status).toBe(400);
+
+      const unchangedPayment = await payDbClient.query(
+        'SELECT * FROM payments WHERE id = $1',
+        [payment.id],
+      );
+
+      expect(unchangedPayment.rows)
+        .toEqual(originalPayment.rows);
+
+      // Gerçek ödeme sahibi işlemi tamamlayabilmeli.
+      const successRes = await fetch(
+        `${paymentUrl}/payments/${payment.id}/process`,
+        {
+          method: 'PATCH',
+          headers: headers(owner.token),
+          body: JSON.stringify({
+            result: 'success',
+          }),
+        },
+      );
+
+      expect(successRes.status).toBe(200);
+
+      const finalPayment = await payDbClient.query(
+        'SELECT * FROM payments WHERE order_id = $1',
+        [order.id],
+      );
+
+      expect(finalPayment.rows).toHaveLength(1);
+      expect(finalPayment.rows[0].status).toBe('success');
+      expect(finalPayment.rows[0].user_id).toBe(owner.id);
+      expect(finalPayment.rows[0].failure_reason).toBeNull();
+
+      // Yetkisiz işlemlerden outbox kaydı oluşmamalı.
+      const finalOutbox = await payDbClient.query(
+        'SELECT id FROM outbox_events WHERE aggregate_id = $1',
+        [payment.id],
+      );
+
+      expect(finalOutbox.rows).toHaveLength(0);
+
+      // İlgili ödeme için incident oluşmamalı.
+      const incidentRes = await fetch(
+        `${incidentUrl}/incidents`,
+        {
+          headers: headers(owner.token),
+        },
+      );
+
+      expect(incidentRes.status).toBe(200);
+
+      const incidents = await incidentRes.json() as Array<{
+        description: string;
+      }>;
+
+      expect(
+        incidents.some(
+          incident => incident.description.includes(payment.id),
+        ),
+      ).toBe(false);
+
+    } finally {
+      await Promise.allSettled([
+        authDbClient.end(),
+        payDbClient.end(),
+      ]);
+    }
+
+  }, 45_000);
 });

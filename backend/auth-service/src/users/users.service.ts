@@ -28,7 +28,14 @@ export class UsersService {
             throw new ConflictException('Bu e-posta zaten kayıtlı');
         }
 
-        const passwordHash = await argon2.hash(dto.password);
+        // Şifreyi Argon2id algoritmasıyla güvenli şekilde hashle.
+        const passwordHash = await argon2.hash(dto.password, {
+            type: argon2.argon2id,
+            memoryCost: 65536,
+            timeCost: 3,
+            parallelism: 4,
+            hashLength: 32,
+        });
 
         const user = this.usersRepository.create({
             name: dto.name.trim(),
@@ -60,10 +67,15 @@ export class UsersService {
     }
 
     //Kullanıcı arama metodu-login esnasında e-postaya göre kullanıcı arar
+    // Login sırasında şifre doğrulaması için hash alanını özellikle getir.
     async findByEmail(email: string): Promise<User | null> {
-        return this.usersRepository.findOne({
-            where: { email: email.trim().toLowerCase() },
-        });
+        return this.usersRepository
+            .createQueryBuilder('user')
+            .addSelect('user.passwordHash')
+            .where('user.email = :email', {
+                email: email.trim().toLowerCase(),
+            })
+            .getOne();
     }
 
 }

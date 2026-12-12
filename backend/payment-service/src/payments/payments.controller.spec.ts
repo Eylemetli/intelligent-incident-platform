@@ -1,4 +1,7 @@
-import { ForbiddenException } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { RolesGuard } from '../auth/guards/roles.guard';
+import { ROLES_KEY } from '../auth/decorators/roles.decorator';
+import { UserRole } from '../auth/enums/user-role.enum';
 import { Test, TestingModule } from '@nestjs/testing';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
@@ -50,6 +53,10 @@ describe('PaymentsController', () => {
       ],
     })
       .overrideGuard(JwtAuthGuard)
+      .useValue({
+        canActivate: jest.fn().mockReturnValue(true),
+      })
+      .overrideGuard(RolesGuard)
       .useValue({
         canActivate: jest.fn().mockReturnValue(true),
       })
@@ -108,16 +115,34 @@ describe('PaymentsController', () => {
     },
   );
 
-  it('developer rolü process çağırırsa ForbiddenException fırlatmalı', () => {
-    expect(() =>
-      controller.process(
-        paymentId,
-        { result: PaymentProcessResult.SUCCESS },
-        makeRequest('developer'),
-      ),
-    ).toThrow(new ForbiddenException('Ödeme simülasyonu için yetkiniz yok'));
+  it('process endpointi yalnızca admin ve manager rollerine izin vermeli', () => {
+    const reflector = new Reflector();
 
-    expect(mockPaymentsService.process).not.toHaveBeenCalled();
+    const roles = reflector.get<UserRole[]>(
+      ROLES_KEY,
+      PaymentsController.prototype.process,
+    );
+
+    expect(roles).toEqual([
+      UserRole.ADMIN,
+      UserRole.MANAGER,
+    ]);
+
+    expect(roles).not.toContain(UserRole.DEVELOPER);
+  });
+
+  it('create endpointinde ek rol kısıtlaması bulunmamalı', () => {
+    const reflector = new Reflector();
+
+    const roles = reflector.getAllAndOverride<UserRole[]>(
+      ROLES_KEY,
+      [
+        PaymentsController.prototype.create,
+        PaymentsController,
+      ],
+    );
+
+    expect(roles).toBeUndefined();
   });
 
   describe('DTO validations', () => {

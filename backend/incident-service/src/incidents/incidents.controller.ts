@@ -17,6 +17,7 @@ import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { IncidentSource } from './entities/incident.entity';
+import { UserRole } from '../auth/enums/user-role.enum';
 
 @Controller('incidents')
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -26,7 +27,7 @@ export class IncidentsController {
     ) { }
 
     @Post()
-    @Roles('admin', 'manager')
+    @Roles(UserRole.ADMIN, UserRole.MANAGER)
     create(@Body() dto: CreateIncidentDto) {
         return this.incidentsService.create(
             dto,
@@ -35,13 +36,21 @@ export class IncidentsController {
     }
 
     @Get()
-    @Roles('admin', 'manager', 'developer')
+    @Roles(
+        UserRole.ADMIN,
+        UserRole.MANAGER,
+        UserRole.DEVELOPER,
+    )
     findAll() {
         return this.incidentsService.findAll();
     }
 
     @Get(':id')
-    @Roles('admin', 'manager', 'developer')
+    @Roles(
+        UserRole.ADMIN,
+        UserRole.MANAGER,
+        UserRole.DEVELOPER,
+    )
     findOne(
         @Param('id', ParseUUIDPipe) id: string,
     ) {
@@ -49,7 +58,7 @@ export class IncidentsController {
     }
 
     @Patch(':id/status')
-    @Roles('admin', 'manager')
+    @Roles(UserRole.ADMIN, UserRole.MANAGER)
     updateStatus(
         @Param('id', ParseUUIDPipe) id: string,
         @Body() dto: UpdateIncidentStatusDto,

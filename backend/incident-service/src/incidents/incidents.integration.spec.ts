@@ -7,7 +7,6 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { AppModule } from '../app.module';
 import {
   Incident,
   IncidentSeverity,
@@ -19,6 +18,7 @@ import { NotificationDelivery } from '../notifications/entities/notification-del
 import { NotificationChannel } from '../notifications/enums/notification-channel.enum';
 import { NotificationEventType } from '../notifications/enums/notification-event-type.enum';
 import { NotificationStatus } from '../notifications/enums/notification-status.enum';
+import { UserRole } from '../auth/enums/user-role.enum';
 
 describe('Incident Service HTTP & Notification Queue Integration', () => {
   let app: INestApplication;
@@ -26,7 +26,7 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
 
   const incidentsStore = new Map<string, Incident>();
   const deliveriesStore = new Map<string, NotificationDelivery>();
-  const internalKey = 'integration-internal-service-key';
+  const internalKey = 'b'.repeat(32);
 
   const makeIncidentQueryBuilder = () => {
     const state: {
@@ -35,18 +35,29 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
       notStatus?: IncidentStatus;
     } = {};
     const qb = {
-      update: jest.fn(() => qb),
-      set: jest.fn((v: Partial<Incident>) => {
+      update: jest.fn().mockReturnThis(),
+
+      set: jest.fn(function (this: unknown, v: Partial<Incident>) {
         state.setValues = v;
-        return qb;
+        return this;
       }),
-      where: jest.fn((_sql: string, p: { id?: string }) => {
+
+      where: jest.fn(function (
+        this: unknown,
+        _sql: string,
+        p: { id?: string }
+      ) {
         state.id = p.id;
-        return qb;
+        return this;
       }),
-      andWhere: jest.fn((_sql: string, p: { status?: IncidentStatus }) => {
+
+      andWhere: jest.fn(function (
+        this: unknown,
+        _sql: string,
+        p: { status?: IncidentStatus }
+      ) {
         state.notStatus = p.status;
-        return qb;
+        return this;
       }),
       execute: jest.fn(async () => {
         const inc = state.id ? incidentsStore.get(state.id) : undefined;
@@ -125,59 +136,75 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
     } = { mode: 'select' };
 
     const qb = {
-      insert: jest.fn(() => {
+      insert: jest.fn(function (this: unknown) {
         state.mode = 'insert';
-        return qb;
+        return this;
       }),
-      into: jest.fn(() => qb),
-      values: jest.fn((vals: Array<Partial<NotificationDelivery>>) => {
+
+      into: jest.fn().mockReturnThis(),
+
+      values: jest.fn(function (
+        this: unknown,
+        vals: Array<Partial<NotificationDelivery>>
+      ) {
         state.insertValues = vals;
-        return qb;
+        return this;
       }),
-      orIgnore: jest.fn(() => qb),
-      update: jest.fn(() => {
+
+      orIgnore: jest.fn().mockReturnThis(),
+
+      update: jest.fn(function (this: unknown) {
         state.mode = 'update';
-        return qb;
+        return this;
       }),
-      set: jest.fn((vals: Partial<NotificationDelivery>) => {
+
+      set: jest.fn(function (
+        this: unknown,
+        vals: Partial<NotificationDelivery>
+      ) {
         state.setValues = vals;
-        return qb;
+        return this;
       }),
-      where: jest.fn(
-        (
-          _sql: string,
-          p: { id?: string; statuses?: NotificationStatus[] },
-        ) => {
-          if (p?.id) state.id = p.id;
-          if (p?.statuses) state.statuses = p.statuses;
-          return qb;
-        },
-      ),
-      andWhere: jest.fn(
-        (
-          _sql: string,
-          p?: {
-            maxAttempts?: number;
-            status?: NotificationStatus;
-            lockId?: string;
-            expiredBefore?: Date;
-          },
-        ) => {
-          if (p?.maxAttempts !== undefined) state.maxAttempts = p.maxAttempts;
-          if (p?.status) state.status = p.status;
-          if (p?.lockId) state.lockedBy = p.lockId;
-          if (p?.expiredBefore) state.expiredBefore = p.expiredBefore;
-          return qb;
-        },
-      ),
-      orderBy: jest.fn(() => qb),
-      addOrderBy: jest.fn(() => qb),
-      take: jest.fn((n: number) => {
+
+      where: jest.fn(function (
+        this: unknown,
+        _sql: string,
+        p: { id?: string; statuses?: NotificationStatus[] }
+      ) {
+        if (p?.id) state.id = p.id;
+        if (p?.statuses) state.statuses = p.statuses;
+        return this;
+      }),
+
+      andWhere: jest.fn(function (
+        this: unknown,
+        _sql: string,
+        p?: {
+          maxAttempts?: number;
+          status?: NotificationStatus;
+          lockId?: string;
+          expiredBefore?: Date;
+        }
+      ) {
+        if (p?.maxAttempts !== undefined) state.maxAttempts = p.maxAttempts;
+        if (p?.status) state.status = p.status;
+        if (p?.lockId) state.lockedBy = p.lockId;
+        if (p?.expiredBefore) state.expiredBefore = p.expiredBefore;
+        return this;
+      }),
+
+      orderBy: jest.fn().mockReturnThis(),
+
+      addOrderBy: jest.fn().mockReturnThis(),
+
+      take: jest.fn(function (this: unknown, n: number) {
         state.limit = n;
-        return qb;
+        return this;
       }),
-      setLock: jest.fn(() => qb),
-      setOnLocked: jest.fn(() => qb),
+
+      setLock: jest.fn().mockReturnThis(),
+
+      setOnLocked: jest.fn().mockReturnThis(),
       getMany: jest.fn(async () => {
         const now = new Date();
         return Array.from(deliveriesStore.values())
@@ -358,7 +385,24 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
     ),
   };
 
+  const originalEnv = { ...process.env };
+
   beforeAll(async () => {
+    // Test ortamına ait yapılandırma değerleri
+    Object.assign(process.env, {
+      PORT: '3004',
+      DB_HOST: 'localhost',
+      DB_PORT: '5432',
+      DB_USERNAME: 'test',
+      DB_PASSWORD: 'test',
+      DB_DATABASE: 'test_incident_db',
+      JWT_SECRET: 'shared-platform-jwt-secret-test-only',
+      INTERNAL_SERVICE_KEY: internalKey,
+    });
+
+    // Joi doğrulamasından önce environment hazır olmalı
+    const { AppModule } = await import('../app.module.js');
+
     const mockConfigService = {
       getOrThrow: jest.fn((key: string) => {
         const values: Record<string, string> = {
@@ -367,7 +411,7 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
           DB_USERNAME: 'test',
           DB_PASSWORD: 'test',
           DB_DATABASE: 'test_incident_db',
-          JWT_SECRET: 'shared-platform-jwt-secret',
+          JWT_SECRET: 'shared-platform-jwt-secret-test-only',
           INTERNAL_SERVICE_KEY: internalKey,
         };
         return values[key];
@@ -411,7 +455,12 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    try {
+      await app?.close();
+    } finally {
+      // Test öncesindeki environment değerlerini geri yükle
+      process.env = originalEnv;
+    }
   });
 
   it('Monitoring Alert (Firing -> Resolved) ve Notification (Claim -> Renew -> Failed/Sent) akışını uçtan uca doğrulamalı', async () => {
@@ -419,7 +468,7 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
       sub: '550e8400-e29b-41d4-a716-446655440010',
       email: 'admin@example.com',
       role: 'admin',
-    });
+    }, { expiresIn: 900 });
 
     // Geçersiz internal service key reddedilmeli.
     await request(app.getHttpServer())
@@ -558,5 +607,202 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
       .get('/metrics')
       .expect(200);
     expect(metricsRes.text).toContain('http_requests_total');
+  });
+
+  it.each([
+    UserRole.ADMIN,
+    UserRole.MANAGER,
+  ])('%s incident oluşturabilmeli ve güncelleyebilmeli', async (role) => {
+    const token = await jwtService.signAsync({
+      sub: randomUUID(),
+      email: `${role}@example.com`,
+      role,
+    }, { expiresIn: 900 });
+
+    const payload = {
+      title: 'RBAC Test Incident',
+      description: 'Role authorization test',
+      sourceService: 'payment-service',
+      severity: IncidentSeverity.HIGH,
+    };
+
+    // Incident oluşturma
+    const createRes = await request(app.getHttpServer())
+      .post('/incidents')
+      .set('Authorization', `Bearer ${token}`)
+      .send(payload)
+      .expect(201);
+
+    const incidentId = createRes.body.id as string;
+
+    expect(createRes.body.status).toBe(IncidentStatus.OPEN);
+    expect(createRes.body.source).toBe(IncidentSource.MANUAL);
+
+    // Incident listeleme
+    const listRes = await request(app.getHttpServer())
+      .get('/incidents')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    expect(listRes.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: incidentId }),
+      ]),
+    );
+
+    // Incident detay görüntüleme
+    await request(app.getHttpServer())
+      .get(`/incidents/${incidentId}`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    // Incident durum güncelleme
+    const updateRes = await request(app.getHttpServer())
+      .patch(`/incidents/${incidentId}/status`)
+      .set('Authorization', `Bearer ${token}`)
+      .send({
+        status: IncidentStatus.INVESTIGATING,
+      })
+      .expect(200);
+
+    expect(updateRes.body.status)
+      .toBe(IncidentStatus.INVESTIGATING);
+
+    expect(incidentsStore.get(incidentId)?.status)
+      .toBe(IncidentStatus.INVESTIGATING);
+  });
+
+  it('developer yalnızca incident okuyabilmeli ve yetkisiz işlemler veri değiştirmemeli', async () => {
+    const adminToken = await jwtService.signAsync({
+      sub: randomUUID(),
+      email: 'admin@example.com',
+      role: UserRole.ADMIN,
+    }, { expiresIn: 900 });
+
+    const developerToken = await jwtService.signAsync({
+      sub: randomUUID(),
+      email: 'developer@example.com',
+      role: UserRole.DEVELOPER,
+    }, { expiresIn: 900 });
+
+    const payload = {
+      title: 'Developer RBAC Test',
+      description: 'Unauthorized access test',
+      sourceService: 'order-service',
+      severity: IncidentSeverity.HIGH,
+    };
+
+    // Admin test için incident oluşturur.
+    const createRes = await request(app.getHttpServer())
+      .post('/incidents')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send(payload)
+      .expect(201);
+
+    const incidentId = createRes.body.id as string;
+
+    // Developer listeleme yapabilmeli.
+    const listRes = await request(app.getHttpServer())
+      .get('/incidents')
+      .set('Authorization', `Bearer ${developerToken}`)
+      .expect(200);
+
+    expect(listRes.body).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: incidentId }),
+      ]),
+    );
+
+    // Developer detay görüntüleyebilmeli.
+    const detailRes = await request(app.getHttpServer())
+      .get(`/incidents/${incidentId}`)
+      .set('Authorization', `Bearer ${developerToken}`)
+      .expect(200);
+
+    expect(detailRes.body.id).toBe(incidentId);
+
+    // Yetkisiz işlemlerden önce mevcut verileri sakla.
+    const incidentsBefore = Array.from(
+      incidentsStore.values(),
+    ).map((incident) => ({ ...incident }));
+
+    const deliveriesBefore = Array.from(
+      deliveriesStore.values(),
+    ).map((delivery) => ({ ...delivery }));
+
+    jest.clearAllMocks();
+
+    // Developer incident oluşturamamalı.
+    await request(app.getHttpServer())
+      .post('/incidents')
+      .set('Authorization', `Bearer ${developerToken}`)
+      .send(payload)
+      .expect(403);
+
+    // Developer incident durumunu değiştirememeli.
+    await request(app.getHttpServer())
+      .patch(`/incidents/${incidentId}/status`)
+      .set('Authorization', `Bearer ${developerToken}`)
+      .send({
+        status: IncidentStatus.RESOLVED,
+      })
+      .expect(403);
+
+    // Incident ve bildirim kayıtları değişmemeli.
+    expect(Array.from(incidentsStore.values()))
+      .toEqual(incidentsBefore);
+
+    expect(Array.from(deliveriesStore.values()))
+      .toEqual(deliveriesBefore);
+
+    expect(incidentsStore.get(incidentId)?.status)
+      .toBe(IncidentStatus.OPEN);
+
+    expect(mockIncidentRepository.save)
+      .not.toHaveBeenCalled();
+
+    expect(mockIncidentRepository.createQueryBuilder)
+      .not.toHaveBeenCalled();
+
+    expect(mockDeliveryRepository.createQueryBuilder)
+      .not.toHaveBeenCalled();
+
+    expect(mockDataSource.transaction)
+      .not.toHaveBeenCalled();
+  });
+
+  it('tokensız kullanıcı incident endpointlerine erişememeli', async () => {
+    const incidentId = randomUUID();
+
+    await request(app.getHttpServer())
+      .get('/incidents')
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .get(`/incidents/${incidentId}`)
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .post('/incidents')
+      .send({
+        title: 'Unauthorized Incident',
+        description: 'Missing JWT',
+        sourceService: 'payment-service',
+        severity: IncidentSeverity.HIGH,
+      })
+      .expect(401);
+
+    await request(app.getHttpServer())
+      .patch(`/incidents/${incidentId}/status`)
+      .send({
+        status: IncidentStatus.RESOLVED,
+      })
+      .expect(401);
+
+    expect(incidentsStore.size).toBe(0);
+    expect(deliveriesStore.size).toBe(0);
+
+    expect(mockDataSource.transaction)
+      .not.toHaveBeenCalled();
   });
 });

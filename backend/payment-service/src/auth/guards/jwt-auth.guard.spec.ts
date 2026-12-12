@@ -56,7 +56,7 @@ describe('JwtAuthGuard', () => {
     await expect(
       guard.canActivate(createContext(`Bearer ${incompleteToken}`).context),
     ).rejects.toThrow(
-      new UnauthorizedException('Token geçersiz veya süresi dolmuş'),
+      new UnauthorizedException('Geçersiz veya süresi dolmuş token'),
     );
   });
 
@@ -71,7 +71,7 @@ describe('JwtAuthGuard', () => {
     await expect(
       guard.canActivate(createContext(`Bearer ${wrongToken}`).context),
     ).rejects.toThrow(
-      new UnauthorizedException('Token geçersiz veya süresi dolmuş'),
+      new UnauthorizedException('Geçersiz veya süresi dolmuş token'),
     );
 
     const expiredToken = await jwtService.signAsync(
@@ -82,7 +82,7 @@ describe('JwtAuthGuard', () => {
     await expect(
       guard.canActivate(createContext(`Bearer ${expiredToken}`).context),
     ).rejects.toThrow(
-      new UnauthorizedException('Token geçersiz veya süresi dolmuş'),
+      new UnauthorizedException('Geçersiz veya süresi dolmuş token'),
     );
   });
 

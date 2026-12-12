@@ -6,14 +6,34 @@ import { getRepositoryToken } from '@nestjs/typeorm';
 import { randomUUID } from 'crypto';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
-import { AppModule } from '../app.module';
 import { User, UserRole } from '../users/entities/user.entity';
 
 describe('Auth Service HTTP Integration', () => {
   let app: INestApplication;
   const usersStore = new Map<string, User>();
 
+  const mockQueryBuilder = {
+    addSelect: jest.fn().mockReturnThis(),
+
+    where: jest.fn().mockReturnThis(),
+
+    getOne: jest.fn(async () => {
+      const lastCall = mockQueryBuilder.where.mock.calls.at(-1);
+      const email = lastCall?.[1]?.email;
+
+      // Login sorgusunda e-postaya göre kullanıcıyı getir.
+      for (const user of usersStore.values()) {
+        if (user.email === email) {
+          return user;
+        }
+      }
+
+      return null;
+    }),
+  };
+
   const mockUserRepository = {
+    createQueryBuilder: jest.fn().mockReturnValue(mockQueryBuilder),
     findOne: jest.fn(async ({ where }: { where: { email: string } }) => {
       for (const user of usersStore.values()) {
         if (user.email === where.email) {
@@ -50,7 +70,23 @@ describe('Auth Service HTTP Integration', () => {
     pingCheck: jest.fn().mockResolvedValue({ database: { status: 'up' } }),
   };
 
+  const originalEnv = { ...process.env };
+
   beforeAll(async () => {
+    // Test ortamını yerel .env dosyasından bağımsız hale getir.
+    Object.assign(process.env, {
+      PORT: '3001',
+      DB_HOST: 'localhost',
+      DB_PORT: '5432',
+      DB_USERNAME: 'test',
+      DB_PASSWORD: 'test',
+      DB_DATABASE: 'test_auth_db',
+      JWT_SECRET: 'integration-test-jwt-secret-key-auth',
+      JWT_EXPIRES_IN_SECONDS: '900',
+    });
+
+    // Environment hazırlandıktan sonra AppModule yüklenir.
+    const { AppModule } = await import('../app.module.js');
     const mockConfigService = {
       getOrThrow: jest.fn((key: string) => {
         const values: Record<string, string> = {
@@ -59,7 +95,7 @@ describe('Auth Service HTTP Integration', () => {
           DB_USERNAME: 'test',
           DB_PASSWORD: 'test',
           DB_DATABASE: 'test_auth_db',
-          JWT_SECRET: 'integration-test-jwt-secret-key',
+          JWT_SECRET: 'integration-test-jwt-secret-key-auth',
           JWT_EXPIRES_IN_SECONDS: '900',
         };
         if (!(key in values)) {
@@ -99,7 +135,11 @@ describe('Auth Service HTTP Integration', () => {
   });
 
   afterAll(async () => {
-    await app.close();
+    try {
+      await app?.close();
+    } finally {
+      process.env = originalEnv;
+    }
   });
 
   it('kayıt -> login -> profile -> rol guard ve metrics akışını uçtan uca doğrulamalı', async () => {
@@ -120,6 +160,7 @@ describe('Auth Service HTTP Integration', () => {
       }),
     );
     expect(registerRes.body).not.toHaveProperty('passwordHash');
+    expect(registerRes.body).not.toHaveProperty('password');
 
     // Mükerrer kayıt engellenmeli.
     await request(app.getHttpServer())
@@ -211,5 +252,98 @@ describe('Auth Service HTTP Integration', () => {
         role: UserRole.ADMIN,
       })
       .expect(400);
+    // Geçersiz kayıt isteği veritabanına ulaşmamalı.
+    expect(mockUserRepository.create).not.toHaveBeenCalled();
+    expect(mockUserRepository.save).not.toHaveBeenCalled();
+    expect(usersStore.size).toBe(0);
+  });
+
+  it.each([
+    UserRole.ADMIN,
+    UserRole.MANAGER,
+  ])('%s kullanıcısının HTTP yetkilerini doğrulamalı', async (role) => {
+    const email = `${role}@example.com`;
+    const password = 'StrongPassword123!';
+
+    // Normal kayıt işlemiyle kullanıcı oluştur.
+    const registerRes = await request(app.getHttpServer())
+      .post('/users/register')
+      .send({
+        name: `${role} Test User`,
+        email,
+        password,
+      })
+      .expect(201);
+
+    const userId = registerRes.body.id as string;
+    const user = usersStore.get(userId);
+
+    expect(user).toBeDefined();
+
+    // Yalnızca test ortamında yetkili kullanıcı hazırla.
+    usersStore.set(userId, {
+      ...user!,
+      role,
+    });
+
+    // Gerçek login işlemiyle JWT al.
+    const loginRes = await request(app.getHttpServer())
+      .post('/auth/login')
+      .send({
+        email,
+        password,
+      })
+      .expect(200);
+
+    const token = loginRes.body.accessToken as string;
+
+    // Kullanıcı kendi profiline erişebilmeli.
+    const profileRes = await request(app.getHttpServer())
+      .get('/auth/profile')
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    expect(profileRes.body.user).toEqual(
+      expect.objectContaining({
+        sub: userId,
+        email,
+        role,
+      }),
+    );
+
+    // Kullanıcı yalnızca kendi rolüne ait alana erişebilmeli.
+    for (const targetRole of Object.values(UserRole)) {
+      const expectedStatus = role === targetRole
+        ? 200
+        : 403;
+
+      await request(app.getHttpServer())
+        .get(`/auth/${targetRole}-only`)
+        .set('Authorization', `Bearer ${token}`)
+        .expect(expectedStatus);
+    }
+  });
+
+  it.each([
+    'profile',
+    'admin-only',
+    'manager-only',
+    'developer-only',
+  ])('tokensız /auth/%s erişimini engellemeli', async (endpoint) => {
+    await request(app.getHttpServer())
+      .get(`/auth/${endpoint}`)
+      .expect(401);
+  });
+
+  it.each([
+    'profile',
+    'admin-only',
+    'manager-only',
+    'developer-only',
+  ])('geçersiz token ile /auth/%s erişimini engellemeli', async (endpoint) => {
+    await request(app.getHttpServer())
+      .get(`/auth/${endpoint}`)
+      .set('Authorization', 'Bearer invalid-token')
+      .expect(401);
   });
 });

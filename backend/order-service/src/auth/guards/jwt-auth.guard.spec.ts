@@ -33,17 +33,23 @@ describe('JwtAuthGuard', () => {
   });
 
   it('Authorization header eksik veya Bearer değilse UnauthorizedException fırlatmalı', async () => {
-    await expect(guard.canActivate(createContext().context)).rejects.toThrow(
+    await expect(
+      guard.canActivate(createContext().context),
+    ).rejects.toThrow(
       new UnauthorizedException('Token bulunamadı'),
     );
 
     await expect(
       guard.canActivate(createContext('Basic abc').context),
-    ).rejects.toThrow(new UnauthorizedException('Token bulunamadı'));
+    ).rejects.toThrow(
+      new UnauthorizedException('Geçersiz token formatı'),
+    );
 
     await expect(
       guard.canActivate(createContext('Bearer   ').context),
-    ).rejects.toThrow(new UnauthorizedException('Token bulunamadı'));
+    ).rejects.toThrow(
+      new UnauthorizedException('Geçersiz token formatı'),
+    );
   });
 
   it('geçersiz veya süresi dolmuş token ile UnauthorizedException fırlatmalı', async () => {

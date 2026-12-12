@@ -10,6 +10,7 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { OrderStatus } from './entities/order.entity';
 import { ROLES_KEY } from '../auth/decorators/roles.decorator';
 import type { AuthenticatedRequest } from '../auth/interfaces/authenticated-request.interface';
+import { UserRole } from '../auth/enums/user-role.enum';
 
 describe('OrdersController', () => {
   let controller: OrdersController;
@@ -106,8 +107,30 @@ describe('OrdersController', () => {
     expect(result).toEqual(confirmed);
     expect(
       Reflect.getMetadata(ROLES_KEY, OrdersController.prototype.confirm),
-    ).toEqual(['admin', 'manager']);
+    ).toEqual([UserRole.ADMIN, UserRole.MANAGER]);
   });
+
+  it.each([
+    'create',
+    'findAll',
+    'findOne',
+    'cancel',
+  ] as const)(
+    '%s endpointinde ek rol kısıtlaması bulunmamalı',
+    (method) => {
+      const reflector = new Reflector();
+
+      const roles = reflector.getAllAndOverride<UserRole[]>(
+        ROLES_KEY,
+        [
+          OrdersController.prototype[method],
+          OrdersController,
+        ],
+      );
+
+      expect(roles).toBeUndefined();
+    },
+  );
 
   describe('CreateOrderDto validation', () => {
     it('geçerli sipariş DTO verisini kabul etmeli', async () => {

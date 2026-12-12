@@ -19,7 +19,10 @@ import {
 } from '../outbox/entities/outbox-event.entity';
 import { Payment, PaymentStatus } from './entities/payment.entity';
 import { CreatePaymentDto } from './dto/create-payment.dto';
-import { OrderResponse } from './interfaces/order-response.interface';
+import {
+    OrderResponse,
+    isValidOrderResponse,
+} from './interfaces/order-response.interface';
 import {
     ProcessPaymentDto,
     PaymentProcessResult,
@@ -133,8 +136,9 @@ export class PaymentsService {
         amount: string,
         currency: string,
     ): Payment {
+        // Başka kullanıcıya ait ödeme kaydının varlığını açığa çıkarma.
         if (payment.userId !== userId) {
-            throw new NotFoundException('Ödeme bulunamadı');
+            throw new NotFoundException('Sipariş bulunamadı');
         }
 
         if (
@@ -185,6 +189,13 @@ export class PaymentsService {
                 ),
             );
 
+            // Hatalı veya farklı siparişe ait response'u kabul etme.
+            if (!isValidOrderResponse(response.data, orderId)) {
+                throw new ServiceUnavailableException(
+                    'Order Service geçersiz yanıt döndürdü',
+                );
+            }
+
             this.logger.log({
                 ...logContext,
                 event: 'request_completed',
@@ -214,6 +225,11 @@ export class PaymentsService {
                 this.logger.warn(errorLog);
             } else {
                 this.logger.error(errorLog);
+            }
+
+            // Response doğrulamasında oluşturulan hatayı koru.
+            if (error instanceof ServiceUnavailableException) {
+                throw error;
             }
 
             if (axios.isAxiosError(error)) {

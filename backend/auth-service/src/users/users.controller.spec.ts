@@ -5,6 +5,7 @@ import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 import { CreateUserDto } from './dto/create-user.dto';
 import { UserRole } from './entities/user.entity';
+import { ThrottlerModule } from '@nestjs/throttler';
 
 describe('UsersController', () => {
   let controller: UsersController;
@@ -17,6 +18,15 @@ describe('UsersController', () => {
     jest.resetAllMocks();
 
     const module: TestingModule = await Test.createTestingModule({
+      imports: [
+        ThrottlerModule.forRoot([
+          {
+            name: 'default',
+            ttl: 60_000,
+            limit: 5,
+          },
+        ]),
+      ],
       controllers: [UsersController],
       providers: [
         {

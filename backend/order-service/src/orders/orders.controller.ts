@@ -15,6 +15,7 @@ import { OrdersService } from './orders.service';
 import { CreateOrderDto } from './dto/create-order.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/interfaces/authenticated-request.interface';
+import { UserRole } from '../auth/enums/user-role.enum';
 
 @Controller('orders')
 @UseGuards(JwtAuthGuard)
@@ -56,7 +57,7 @@ export class OrdersController {
     //endpoint hem JWT doğrulamasından hem de rol kontrolünden geçer.
     @Patch(':id/confirm')
     @UseGuards(RolesGuard)
-    @Roles('admin', 'manager')
+    @Roles(UserRole.ADMIN, UserRole.MANAGER)
     confirm(
         @Param('id', ParseUUIDPipe) id: string,
         @Req() request: AuthenticatedRequest,

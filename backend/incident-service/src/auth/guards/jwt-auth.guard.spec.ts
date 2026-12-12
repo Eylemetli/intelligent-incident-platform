@@ -73,11 +73,14 @@ describe('JwtAuthGuard', () => {
     });
 
     it('geçerli token varsa erişime izin vermeli', async () => {
-        jwtService.verifyAsync.mockResolvedValue({
+        const payload = {
             sub: 'user-123',
             email: 'admin@example.com',
             role: 'admin',
-        });
+            exp: Math.floor(Date.now() / 1000) + 900,
+        };
+
+        jwtService.verifyAsync.mockResolvedValue(payload);
 
         const { context, request } = createContext(
             'Bearer valid-token',
@@ -86,14 +89,11 @@ describe('JwtAuthGuard', () => {
         const result = await guard.canActivate(context);
 
         expect(result).toBe(true);
-        expect(request.user).toEqual({
-            sub: 'user-123',
-            email: 'admin@example.com',
-            role: 'admin',
-        });
+        expect(request.user).toEqual(payload);
 
         expect(jwtService.verifyAsync).toHaveBeenCalledWith(
             'valid-token',
+            { algorithms: ['HS256'] },
         );
     });
 

@@ -5,6 +5,7 @@ import * as argon2 from 'argon2';
 import { AuthService } from './auth.service';
 import { UsersService } from '../users/users.service';
 import { User, UserRole } from '../users/entities/user.entity';
+import { ConfigService } from '@nestjs/config';
 
 describe('AuthService', () => {
   let service: AuthService;
@@ -17,8 +18,14 @@ describe('AuthService', () => {
     signAsync: jest.fn(),
   };
 
+  const configService = {
+    getOrThrow: jest.fn(),
+  };
+
   beforeEach(async () => {
     jest.resetAllMocks();
+
+    configService.getOrThrow.mockReturnValue(900);
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -30,6 +37,10 @@ describe('AuthService', () => {
         {
           provide: JwtService,
           useValue: jwtService,
+        },
+        {
+          provide: ConfigService,
+          useValue: configService,
         },
       ],
     }).compile();
@@ -126,5 +137,34 @@ describe('AuthService', () => {
     );
 
     expect(jwtService.signAsync).not.toHaveBeenCalled();
+  });
+
+  it('token süresini environment yapılandırmasından almalı', async () => {
+    const password = 'CorrectPassword123!';
+    const passwordHash = await argon2.hash(password);
+
+    usersService.findByEmail.mockResolvedValue({
+      id: '550e8400-e29b-41d4-a716-446655440000',
+      email: 'dev@example.com',
+      role: UserRole.DEVELOPER,
+      passwordHash,
+      isActive: true,
+    });
+
+    jwtService.signAsync.mockResolvedValue('signed.jwt.token');
+
+    // Token süresinin değiştirildiği senaryo.
+    configService.getOrThrow.mockReturnValue(1800);
+
+    const result = await service.login({
+      email: 'dev@example.com',
+      password,
+    });
+
+    expect(configService.getOrThrow).toHaveBeenCalledWith(
+      'JWT_EXPIRES_IN_SECONDS',
+    );
+
+    expect(result.expiresIn).toBe(1800);
   });
 });
