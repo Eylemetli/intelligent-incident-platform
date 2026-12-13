@@ -38,7 +38,24 @@ async function openNavigation(
   }
 }
 
-test("kök adres kontrol paneline yönlenir", async ({ page, isMobile }) => {
+async function authenticateContext(page: import("@playwright/test").Page) {
+  await page.context().addCookies([
+    {
+      name: "incidentops_session",
+      value: "e2e-valid-jwt-token",
+      domain: "127.0.0.1",
+      path: "/",
+      httpOnly: true,
+      sameSite: "Lax",
+    },
+  ])
+}
+
+test("kök adres oturumlu kullanıcıyı kontrol paneline yönlendirir", async ({
+  page,
+  isMobile,
+}) => {
+  await authenticateContext(page)
   await page.goto("/")
   await expect(page).toHaveURL(/\/dashboard$/)
   await expect(
@@ -48,7 +65,7 @@ test("kök adres kontrol paneline yönlenir", async ({ page, isMobile }) => {
   await expect(page.getByText("Olay verileri henüz alınmadı.")).toBeVisible()
 
   if (!isMobile) {
-    await expect(page.getByText("Oturum yok")).toBeVisible()
+    await expect(page.getByText("Geliştirici")).toBeVisible()
   }
 
   await expectNoHorizontalOverflow(page)
@@ -58,6 +75,7 @@ test("menü bağlantıları doğru sayfayı açar ve aktif öğeyi işaretler", 
   page,
   isMobile,
 }) => {
+  await authenticateContext(page)
   await page.goto("/dashboard")
 
   for (const [title, href] of routes) {
@@ -66,7 +84,7 @@ test("menü bağlantıları doğru sayfayı açar ve aktif öğeyi işaretler", 
     if (isMobile) {
       await expect(page.locator("[data-mobile='true']")).toBeHidden()
     }
-    await expect(page).toHaveURL(new RegExp(`${href}$`))
+    await expect(page).toHaveURL(new RegExp(`${href}$`), { timeout: 15_000 })
     await expect(page.getByRole("heading", { name: title }).first()).toBeVisible()
     await openNavigation(page, isMobile)
     await expect(page.getByRole("link", { name: title })).toHaveAttribute(
@@ -78,6 +96,7 @@ test("menü bağlantıları doğru sayfayı açar ve aktif öğeyi işaretler", 
 })
 
 test("tema tercihi açık ve koyu arasında değişir", async ({ page }) => {
+  await authenticateContext(page)
   await page.goto("/dashboard")
   const toggle = page.getByRole("button", { name: /temaya geç/i })
   await toggle.click()
@@ -99,6 +118,7 @@ test("tema tercihi açık ve koyu arasında değişir", async ({ page }) => {
 
 test("masaüstünde kenar çubuğu daralır", async ({ page, isMobile }) => {
   test.skip(isMobile, "Daraltma masaüstü yerleşimine aittir")
+  await authenticateContext(page)
   await page.goto("/dashboard")
 
   await page.getByRole("button", { name: "Kenar çubuğunu aç veya kapat" }).first().click()
@@ -112,6 +132,7 @@ test("masaüstünde kenar çubuğu daralır", async ({ page, isMobile }) => {
 
 test("mobilde kenar çubuğu açılıp kapanır", async ({ page, isMobile }) => {
   test.skip(!isMobile, "Mobil yerleşim ayrı doğrulanır")
+  await authenticateContext(page)
   await page.goto("/dashboard")
 
   const sidebar = page.locator("[data-mobile='true']")

@@ -9,12 +9,24 @@ export default defineConfig({
     baseURL: "http://127.0.0.1:3000",
     trace: "off",
   },
-  webServer: {
-    command: "pnpm dev --hostname 127.0.0.1 --port 3000",
-    url: "http://127.0.0.1:3000",
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
-  },
+  webServer: [
+    {
+      command: "node e2e/mock-auth-server.mjs",
+      port: 3199,
+      reuseExistingServer: !process.env.CI,
+      timeout: 30_000,
+    },
+    {
+      command: "pnpm dev --hostname 127.0.0.1 --port 3000",
+      url: "http://127.0.0.1:3000/login",
+      reuseExistingServer: !process.env.CI,
+      timeout: 120_000,
+      env: {
+        AUTH_SERVICE_URL: "http://127.0.0.1:3199",
+        APP_ORIGIN: "http://127.0.0.1:3000",
+      },
+    },
+  ],
   projects: [
     {
       name: "desktop",

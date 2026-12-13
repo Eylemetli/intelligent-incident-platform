@@ -19,7 +19,19 @@ Register da BFF arkasında kalır. Başarılı register oturum açmaz; kullanıc
 
 `GET /auth/profile` gövdesindeki `user`, JWT payload'ıdır: `sub`, `email`, `role` ve süre alanları. Ad alanı yoktur. Kullanıcı adı bu yanıttan türetilmez ve sahte profil bilgisi gösterilmez. Oturum yokken kenar çubuğu "Oturum yok" der.
 
-Admin ve manager demo hesapları public API ile üretilmez. Güvenli hazırlık, uygulamaya açık olmayan bir operatör komutudur: parolalar yalnızca ortam değişkeninden okunur, Argon2id ile hashlenir, rol satıra açıkça yazılır, parola depoya girmez. Bu komut bu aşamada yazılmaz. Hazır olana kadar admin ve manager ekranları yalnızca o hesaplar elle oluşturulmuş bir ortamda denenir.
+Admin ve manager demo hesapları public API ile üretilmez. Geliştirme ortamı için `backend/auth-service` içinde açık CLI komutu (`pnpm seed:demo`) kullanılır:
+
+- **Demo e-postaları:** `admin.demo@example.com` (`admin`) ve `manager.demo@example.com` (`manager`).
+- **Gerekli ortam değişkenleri:** `ALLOW_DEMO_SEED=true`, `DEMO_ADMIN_PASSWORD`, `DEMO_MANAGER_PASSWORD` (8–128 karakter; `NODE_ENV=production` iken `ALLOW_DEMO_SEED=true` olsa bile reddedilir).
+- **PowerShell ile güvenli yerel çalıştırma (`backend/auth-service` dizininde):**
+  ```powershell
+  $env:NODE_ENV="development"
+  $env:ALLOW_DEMO_SEED="true"
+  $env:DEMO_ADMIN_PASSWORD="<en-az-8-karakter>"
+  $env:DEMO_MANAGER_PASSWORD="<en-az-8-karakter>"
+  pnpm seed:demo
+  ```
+- **Rol doğrulama:** Hesaplarla login olduktan sonra `GET /api/session` veya `GET /auth/profile` yanıtındaki `user.role` alanı ile doğrulanır. Seed idempotenttir; mevcut eşleşen hesapları şifre değiştirmeden atlar, rol çakışmasında hata verir.
 
 Frontend rolü menüyü gizlemek için kullanabilir. Asıl ret backend `403` ve ownership `404` yanıtlarıdır. UI, bu yanıtları başarıya çevirmez.
 
@@ -123,3 +135,17 @@ Eylem düzeyi:
 5. Ödeme entegrasyonu: ownership koruyan `GET /payments` ve `GET /payments/:id`, ardından oluşturma ve işleme. Aynı aşamada başarılı ödeme siparişi `paid` yapar. Grafik tasarım önizlemesi, kontrol paneli gerçek veriye bağlanırken kaldırılır.
 6. Bildirim geçmişi için rol kontrollü salt okunur endpoint ve Bildirimler sayfası.
 7. Otomasyon geçmişi, kontrollü simülasyon senaryoları ve sistem izleme grafikleri Kubernetes, Prometheus, Grafana ve n8n aşamasında.
+
+
+## Phase 2.7 — Real Backend Authentication Integration Tests
+
+- **Mimari:** `frontend/playwright.real.config.ts` ve `frontend/e2e-real/run-real-e2e.mjs` üzerinden gerçek Next.js (`127.0.0.1:3002`), gerçek NestJS Auth Service (`127.0.0.1:3101`) ve izole PostgreSQL test veritabanı (`iip_test_auth_e2e_<timestamp>`) orkestre edilir.
+- **Mock vs Real Farkı:** Varsayılan `pnpm exec playwright test` komutu `e2e/mock-auth-server.mjs` (port `3199`) ile çalışır; `pnpm test:e2e:real` ise gerçek Auth Service, TypeORM migration'ları ve `seedDemoAccounts()` ile izole test veritabanı kullanır.
+- **Ön Koşullar:** PostgreSQL (`127.0.0.1:5432`) çalışıyor olmalı, `backend/auth-service` derlenmiş (`pnpm build`) olmalı ve `DB_PASSWORD` ortam değişkeni (veya `backend/auth-service/.env`) ayarlanmış olmalıdır.
+- **PowerShell Çalıştırma Komutu:**
+  ```powershell
+  Push-Location frontend
+  $env:DB_PASSWORD = "<postgres-password>"
+  pnpm test:e2e:real
+  ```
+- **Temizlik:** Test sonunda yalnızca o çalıştırmada oluşturulan `iip_test_auth_e2e_<timestamp>` veritabanı ve test sürecine ait Next.js / Auth Service süreçleri sonlandırılır; geliştirme veritabanına dokunulmaz.

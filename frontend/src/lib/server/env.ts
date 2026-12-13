@@ -1,0 +1,22 @@
+const DEFAULT_AUTH_SERVICE_URL = "http://localhost:3001"
+const DEFAULT_APP_ORIGIN = "http://localhost:3000"
+
+export function getAuthServiceUrl(): string {
+  const raw = process.env.AUTH_SERVICE_URL?.trim() || DEFAULT_AUTH_SERVICE_URL
+  const parsed = new URL(raw)
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("AUTH_SERVICE_URL must use http or https protocol")
+  }
+  return parsed.origin
+}
+
+export function getTrustedOrigins(): Set<string> {
+  const raw = process.env.APP_ORIGIN?.trim() || DEFAULT_APP_ORIGIN
+  const origins = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter(Boolean)
+    .map((entry) => new URL(entry).origin)
+
+  return new Set(origins)
+}
