@@ -149,3 +149,90 @@ Eylem düzeyi:
   pnpm test:e2e:real
   ```
 - **Temizlik:** Test sonunda yalnızca o çalıştırmada oluşturulan `iip_test_auth_e2e_<timestamp>` veritabanı ve test sürecine ait Next.js / Auth Service süreçleri sonlandırılır; geliştirme veritabanına dokunulmaz.
+
+
+## Phase 3.1 — Order Service BFF Infrastructure
+
+- **Ortam Değişkeni:** `ORDER_SERVICE_URL=http://localhost:3002` (yalnızca sunucu tarafında okunur, `NEXT_PUBLIC_*` olarak dışa açılmaz).
+- **BFF Rotaları:**
+  - `GET /api/orders` → `GET /orders`
+  - `POST /api/orders` → `POST /orders` (`totalAmount` ve opsiyonel `currency`, `.strict()`)
+  - `GET /api/orders/[id]` → `GET /orders/:id` (UUID doğrulamalı)
+  - `PATCH /api/orders/[id]/confirm` → `PATCH /orders/:id/confirm` (`admin` ve `manager`, yalnızca kendi siparişi)
+  - `PATCH /api/orders/[id]/cancel` → `PATCH /orders/:id/cancel` (`admin`, `manager`, `developer`, yalnızca kendi siparişi)
+- **Güvenlik:** Tüm mutasyonlar `validateSameOrigin` ile korunur; `POST /api/orders` `application/json` içerik türü ve strict Zod şeması ile doğrulanır; `Cache-Control: no-store` uygulanır; Order Service erişilemediğinde (`503`) mevcut oturum cookie'si silinmez.
+
+
+## Phase 3.2 — Order Listing UI and Real API Integration
+
+- **İstemci API ve Sorgu Mimarisi:** `src/features/orders/api/orders-api.ts` (`/api/orders` üzerinden `bffClient` ve `orderListSchema` doğrulaması) ve `src/features/orders/hooks/use-orders.ts` (`useOrders(userId)`, kullanıcıya özel `orderKeys.list(userId)` anahtarı).
+- **Tablo Özellikleri:** `@tanstack/react-table` ile `Sipariş No`, `Tutar` (`Intl.NumberFormat("tr-TR")` ve sayısal sıralama), `Durum` (`Bekliyor`, `Onaylandı`, `Ödendi`, `İptal edildi`) ve `Oluşturulma Tarihi` (varsayılan en yeni ilk).
+- **Arama, Filtre ve Sayfalama:** İstemci tarafında büyük/küçük harf duyarsız sipariş no araması, durum filtresi ve `10/20/50` sayfa boyutu desteklenir; arama veya filtre değiştiğinde sayfa 1'e sıfırlanır.
+- **Backend Sınırlaması:** `backend/order-service` `GET /orders` şu anda sunucu taraflı sayfalama, arama veya filtreleme query parametreleri desteklememektedir; bu nedenle tüm liste çekilip istemcide filtrelenmektedir.
+
+
+## Phase 3.3 — Create Order UI and Mutation Integration
+
+- **Form ve Doğrulama:** `Yeni Sipariş` düğmesiyle açılan `Yeni Sipariş Oluştur` diyaloğu (`React Hook Form` + `Zod`) `Sipariş Tutarı` (`1250,50` ve `1250.50` normalizasyonu, `> 0`, `<= 9999999999.99`, en fazla 2 ondalık, bilimsel gösterim reddi) ve `Para Birimi` (varsayılan `TRY`, yaygın seçenekler `TRY`, `USD`, `EUR`) alanlarını içerir.
+- **Mutasyon ve Önbellek:** `useCreateOrder(userId)` (`retry: false`) `POST /api/orders` üzerinden mutasyonu yürütür, başarıda yalnızca `orderKeys.list(userId)` sorgusunu geçersiz kılar, liste filtrelerini/sayfalamayı sıfırlar ve Sonner ile `Sipariş başarıyla oluşturuldu.` bildirimi gösterir.
+- **Sınırlama:** `backend/order-service` `POST /orders` otomatik idempotency key desteklemediğinden ağ kesintilerinde otomatik yeniden deneme yapılmaz.
+
+
+## Phase 3.4 — Order Detail Page and Query Integration
+
+- **Dinamik Rota:** `src/app/(dashboard)/orders/[id]/page.tsx` sunucu tarafında oturumu doğrular, UUID parametresini kontrol eder ve `OrderDetailView` bileşenini render eder.
+- **Sorgu ve Önbellek:** `fetchOrder(orderId)` (`GET /api/orders/:id`) ve `useOrder(orderId, userId)` (`orderKeys.detail(userId, orderId)`) kullanıcıya özel önbellek anahtarı kullanır; `400`, `401`, `403`, `404` hatalarında yeniden deneme yapmaz.
+- **Durumlar ve Sahiplik:** Geçersiz UUID veya `400/403/404` yanıtlarında `Sipariş bulunamadı veya bu siparişe erişim yetkiniz yok.` mesajı gösterilir (başka kullanıcının siparişinin varlığı sızdırılmaz). `503` durumunda oturum korunur ve `Tekrar Dene` sunulur.
+
+
+## Phase 3.5 — Order Confirmation and Cancellation
+
+- **Durum Geçişleri ve Yetkiler:**
+  - `PATCH /api/orders/:id/confirm` (`Siparişi Onayla`): Yalnızca `admin` ve `manager` rolleri, yalnızca kendi `pending` siparişini `confirmed` durumuna geçirebilir.
+  - `PATCH /api/orders/:id/cancel` (`Siparişi İptal Et`): `admin`, `manager` ve `developer` rolleri, yalnızca kendi `pending` veya `confirmed` siparişini `cancelled` durumuna geçirebilir.
+  - `cancelled` ve `paid` siparişlerde onaylama/iptal aksiyonları gösterilmez.
+- **Mutasyon ve Önbellek:** `useConfirmOrder` ve `useCancelOrder` (`retry: false`) başarıda `orderKeys.list(userId)` ve `orderKeys.detail(userId, orderId)` sorgularını geçersiz kılar; `409` durum çakışmasında detay sorgusunu yeniler.
+- **Sınırlama:** Ödeme entegrasyonu (`paid` geçişi) bu fazın dışındadır.
+
+
+## Phase 3.6 — Order RBAC, Ownership and Security Verification
+
+- **Güvenlik İncelemesi:** [order-security-review.md](file:///c:/Users/eylem/intelligent-incident-platform/docs/frontend/order-security-review.md) dosyasında izin matrisi, BFF CSRF/UUID/strict-schema kontrolleri, IDOR koruması, kullanıcıya özel önbellek izolasyonu ve `backend/order-service` eş zamanlılık (read-then-save) bulgusu belgelendi.
+- **Gerçek Cross-User Entegrasyon Testleri:** Gerçek backend üzerinden kullanıcılar arası sahiplik/IDOR ve eş zamanlılık testleri Phase 3.7 kapsamına bırakılmıştır.
+
+
+## Phase 3.6.2 — Order State Transition Race Condition Fix
+
+- `backend/order-service/src/orders/orders.service.ts` içindeki `confirm` ve `cancel` metotları koşullu atomik `UPDATE ... WHERE ... RETURNING *` sorgularına geçirildi; `orders.service.spec.ts` ve `orders.integration.spec.ts` güncellendi (13/13 suite, 123/123 test geçti).
+
+
+## Phase 3.6.3 — Real PostgreSQL Concurrency Regression Tests
+
+- `backend/order-service/test/postgres-integration.e2e-spec.ts` dosyasına gerçek PostgreSQL ve izole geçici veritabanı (`iip_test_order_<timestamp>`) üzerinde 5 eş zamanlılık regresyon testi eklendi (eş zamanlı confirm, eş zamanlı cancel, eş zamanlı confirm+cancel, cancel-wins ve confirm-wins).
+- **Çalıştırma Komutu:** `Push-Location backend/order-service; $env:DB_PASSWORD = "<postgres-password>"; pnpm test:e2e --runInBand --runTestsByPath test/postgres-integration.e2e-spec.ts`
+
+
+## Phase 3.7 — Real Backend Order End-to-End Tests
+
+- **Mimari:** `frontend/e2e-real/run-real-e2e.mjs` gerçek Next.js (`127.0.0.1:3002`), gerçek Auth Service (`127.0.0.1:3101`), gerçek Order Service (`127.0.0.1:3103`), test kontrol sunucusu (`127.0.0.1:3102`) ve iki izole PostgreSQL test veritabanı (`iip_test_auth_e2e_<ts>`, `iip_test_order_e2e_<ts>`) başlatır.
+- **Kapsam (`frontend/e2e-real/orders-real.spec.ts`):** Admin/Manager/Developer yaşam döngüsü, kullanıcılar arası sahiplik/IDOR (`404`/`403`), girdi doğrulama (`400`), durum çakışmaları (`409`), CSRF (`403`), Order Service `503` kesinti/toparlanma ve hesap değişiminde önbellek izolasyonu.
+- **Çalıştırma Komutu:**
+  ```powershell
+  Push-Location frontend
+  $env:DB_PASSWORD = "<postgres-password>"
+  pnpm test:e2e:real
+  ```
+
+
+## Phase 3.8 — Order Management Final Summary (Completed)
+
+**Durum:** Phase 3 — Order Management tamamlanmıştır.
+
+- **Tamamlanan Özellikler:** BFF uçları (`GET/POST /api/orders`, `GET /api/orders/[id]`, `PATCH /api/orders/[id]/confirm`, `PATCH /api/orders/[id]/cancel`), sipariş listeleme (arama, durum filtresi, sayısal tutar sıralaması, istemci sayfalama), sipariş oluşturma diyaloğu (`1250,50` / `1250.50` normalizasyonu), dinamik detay sayfası (`/orders/[id]`), rol/durum bazlı onaylama ve iptal aksiyonları.
+- **Doğrulama Özeti:** Order Service Jest `123/123` (%100 Stmts, %87.28 Branch, %100 Funcs/Lines), gerçek PostgreSQL sahiplik/eş zamanlılık `7/7`, Frontend Vitest `73/73`, Mock Playwright `26 passed / 2 skipped`, Gerçek Backend Playwright E2E `12/12`.
+- **Kalan Sınırlamalar:** Backend sayfalama/filtreleme yok (istemci taraflı), `POST /orders` backend idempotency key yok, `paid` geçişi ve ödeme entegrasyonu Phase 4'e bırakıldı, `create-order-dialog.tsx` içindeki `watch("currency")` ESLint uyarısı açık, önceki paralel logout zaman aşımının kök nedeni bağımsız olarak doğrulanmamış durumda.
+
+
+## Phase 4.2 — Payment List and Detail Backend Endpoints
+
+- `backend/payment-service` içine `GET /payments` ve `GET /payments/:id` (owner-scoped, `createdAt DESC, id DESC` sıralı) uçları eklendi; unit ve HTTP entegrasyon testleri genişletildi.

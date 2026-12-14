@@ -23,6 +23,7 @@ export default defineConfig({
       timeout: 120_000,
       env: {
         AUTH_SERVICE_URL: "http://127.0.0.1:3199",
+        ORDER_SERVICE_URL: "http://127.0.0.1:3199",
         APP_ORIGIN: "http://127.0.0.1:3000",
       },
     },

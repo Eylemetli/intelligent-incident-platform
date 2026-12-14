@@ -1,7 +1,7 @@
-﻿import type { Metadata } from "next"
+import type { Metadata } from "next"
 
 import { AuthServiceUnavailable } from "@/components/shared/auth-service-unavailable"
-import { PreparationPage } from "@/components/shared/preparation-page"
+import { OrdersView } from "@/features/orders/components/orders-table"
 import { requireAuthenticatedSession } from "@/lib/server/session"
 import { getNavItem } from "@/types/navigation"
 
@@ -17,5 +17,5 @@ export default async function OrdersPage() {
     return <AuthServiceUnavailable message={session.message} />
   }
 
-  return <PreparationPage description={page.pendingDescription} />
+  return <OrdersView userId={session.user.id} />
 }

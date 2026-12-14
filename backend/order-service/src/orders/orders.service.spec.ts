@@ -8,11 +8,20 @@ import { Order, OrderStatus } from './entities/order.entity';
 describe('OrdersService', () => {
     let service: OrdersService;
 
+    const queryBuilder = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn().mockReturnThis(),
+        where: jest.fn().mockReturnThis(),
+        returning: jest.fn().mockReturnThis(),
+        execute: jest.fn(),
+    };
+
     const repository = {
-        create: jest.fn(),
+        create: jest.fn((entity) => entity),
         save: jest.fn(),
         find: jest.fn(),
         findOne: jest.fn(),
+        createQueryBuilder: jest.fn(() => queryBuilder),
     };
 
     const userId = '550e8400-e29b-41d4-a716-446655440000';
@@ -35,6 +44,13 @@ describe('OrdersService', () => {
 
     beforeEach(async () => {
         jest.resetAllMocks();
+        repository.create.mockImplementation((entity) => entity);
+        repository.createQueryBuilder.mockReturnValue(queryBuilder);
+        queryBuilder.update.mockReturnThis();
+        queryBuilder.set.mockReturnThis();
+        queryBuilder.where.mockReturnThis();
+        queryBuilder.returning.mockReturnThis();
+        queryBuilder.execute.mockResolvedValue({ affected: 0, raw: [] });
 
         const module: TestingModule =
             await Test.createTestingModule({
@@ -162,30 +178,41 @@ describe('OrdersService', () => {
 
     describe('cancel', () => {
         it('pending siparişi iptal etmeli', async () => {
-            const order = makeOrder();
-
-            repository.findOne.mockResolvedValue(order);
-            repository.save.mockImplementation(async (value) => value);
+            const updated = makeOrder({ status: OrderStatus.CANCELLED });
+            queryBuilder.execute.mockResolvedValue({
+                affected: 1,
+                raw: [updated],
+            });
 
             const result = await service.cancel(orderId, userId);
 
             expect(result.status).toBe(OrderStatus.CANCELLED);
-            expect(repository.save).toHaveBeenCalled();
+            expect(queryBuilder.where).toHaveBeenCalledWith(
+                'id = :id AND userId = :userId AND status IN (:...allowedStatuses)',
+                {
+                    id: orderId,
+                    userId,
+                    allowedStatuses: [OrderStatus.PENDING, OrderStatus.CONFIRMED],
+                },
+            );
+            expect(repository.save).not.toHaveBeenCalled();
         });
 
         it('confirmed siparişi iptal etmeli', async () => {
-            const order = makeOrder({ status: OrderStatus.CONFIRMED });
-
-            repository.findOne.mockResolvedValue(order);
-            repository.save.mockImplementation(async (value) => value);
+            const updated = makeOrder({ status: OrderStatus.CANCELLED });
+            queryBuilder.execute.mockResolvedValue({
+                affected: 1,
+                raw: [updated],
+            });
 
             const result = await service.cancel(orderId, userId);
 
             expect(result.status).toBe(OrderStatus.CANCELLED);
-            expect(repository.save).toHaveBeenCalledWith(order);
+            expect(repository.save).not.toHaveBeenCalled();
         });
 
         it('iptal edilecek sipariş bulunamazsa 404 fırlatmalı', async () => {
+            queryBuilder.execute.mockResolvedValue({ affected: 0, raw: [] });
             repository.findOne.mockResolvedValue(null);
 
             await expect(
@@ -196,6 +223,7 @@ describe('OrdersService', () => {
         });
 
         it('zaten cancelled siparişi tekrar iptal etmemeli', async () => {
+            queryBuilder.execute.mockResolvedValue({ affected: 0, raw: [] });
             const order = makeOrder({ status: OrderStatus.CANCELLED });
             repository.findOne.mockResolvedValue(order);
 
@@ -207,6 +235,7 @@ describe('OrdersService', () => {
         });
 
         it('paid siparişi iptal etmemeli', async () => {
+            queryBuilder.execute.mockResolvedValue({ affected: 0, raw: [] });
             const order = makeOrder({
                 status: OrderStatus.PAID,
             });
@@ -223,17 +252,28 @@ describe('OrdersService', () => {
 
     describe('confirm', () => {
         it('pending siparişi onaylamalı', async () => {
-            const order = makeOrder();
-
-            repository.findOne.mockResolvedValue(order);
-            repository.save.mockImplementation(async (value) => value);
+            const updated = makeOrder({ status: OrderStatus.CONFIRMED });
+            queryBuilder.execute.mockResolvedValue({
+                affected: 1,
+                raw: [updated],
+            });
 
             const result = await service.confirm(orderId, userId);
 
             expect(result.status).toBe(OrderStatus.CONFIRMED);
+            expect(queryBuilder.where).toHaveBeenCalledWith(
+                'id = :id AND userId = :userId AND status = :expectedStatus',
+                {
+                    id: orderId,
+                    userId,
+                    expectedStatus: OrderStatus.PENDING,
+                },
+            );
+            expect(repository.save).not.toHaveBeenCalled();
         });
 
         it('confirmed veya paid siparişi tekrar onaylamamalı', async () => {
+            queryBuilder.execute.mockResolvedValue({ affected: 0, raw: [] });
             for (const status of [OrderStatus.CONFIRMED, OrderStatus.PAID]) {
                 repository.findOne.mockResolvedValue(makeOrder({ status }));
 
@@ -246,6 +286,7 @@ describe('OrdersService', () => {
         });
 
         it('cancelled siparişi onaylamamalı', async () => {
+            queryBuilder.execute.mockResolvedValue({ affected: 0, raw: [] });
             const order = makeOrder({
                 status: OrderStatus.CANCELLED,
             });
@@ -260,6 +301,7 @@ describe('OrdersService', () => {
         });
 
         it('başkasının siparişini onaylamamalı', async () => {
+            queryBuilder.execute.mockResolvedValue({ affected: 0, raw: [] });
             repository.findOne.mockResolvedValue(null);
 
             await expect(

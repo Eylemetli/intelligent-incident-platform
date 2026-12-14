@@ -52,53 +52,74 @@ export class OrdersService {
         return order;
     }
 
+    private mapRawOrder(row: Record<string, unknown>): Order {
+        return this.orderRepository.create({
+            id: row.id as string,
+            userId: (row.user_id ?? row.userId) as string,
+            orderNumber: (row.order_number ?? row.orderNumber) as string,
+            totalAmount: String(row.total_amount ?? row.totalAmount),
+            currency: row.currency as string,
+            status: row.status as OrderStatus,
+            createdAt: new Date((row.created_at ?? row.createdAt) as string | Date),
+            updatedAt: new Date((row.updated_at ?? row.updatedAt) as string | Date),
+        });
+    }
+
     async cancel(id: string, userId: string): Promise<Order> {
-        const order = await this.orderRepository.findOne({
-            where: {
+        const result = await this.orderRepository
+            .createQueryBuilder()
+            .update(Order)
+            .set({ status: OrderStatus.CANCELLED })
+            .where('id = :id AND userId = :userId AND status IN (:...allowedStatuses)', {
                 id,
                 userId,
-            },
-        });
+                allowedStatuses: [OrderStatus.PENDING, OrderStatus.CONFIRMED],
+            })
+            .returning('*')
+            .execute();
 
-        if (!order) {
-            throw new NotFoundException('Sipariş bulunamadı');
-        }
-
-        if (
-            order.status !== OrderStatus.PENDING &&
-            order.status !== OrderStatus.CONFIRMED
-        ) {
+        if (!result.affected || !result.raw?.length) {
+            const existing = await this.orderRepository.findOne({
+                where: { id, userId },
+            });
+            if (!existing) {
+                throw new NotFoundException('Sipariş bulunamadı');
+            }
             throw new ConflictException(
                 'Bu durumdaki sipariş iptal edilemez',
             );
         }
 
-        order.status = OrderStatus.CANCELLED;
-
-        return this.orderRepository.save(order);
+        return this.mapRawOrder(result.raw[0] as Record<string, unknown>);
     }
-    //Bu metot siparişin hem kullanıcıya ait olduğunu hem de pending durumunda bulunduğunu kontrol ediyor.
+
+    //Koşullu atomik UPDATE ile yalnızca kullanıcıya ait pending sipariş onaylanır.
     async confirm(id: string, userId: string): Promise<Order> {
-        const order = await this.orderRepository.findOne({
-            where: {
+        const result = await this.orderRepository
+            .createQueryBuilder()
+            .update(Order)
+            .set({ status: OrderStatus.CONFIRMED })
+            .where('id = :id AND userId = :userId AND status = :expectedStatus', {
                 id,
                 userId,
-            },
-        });
+                expectedStatus: OrderStatus.PENDING,
+            })
+            .returning('*')
+            .execute();
 
-        if (!order) {
-            throw new NotFoundException('Sipariş bulunamadı');
-        }
-
-        if (order.status !== OrderStatus.PENDING) {
+        if (!result.affected || !result.raw?.length) {
+            const existing = await this.orderRepository.findOne({
+                where: { id, userId },
+            });
+            if (!existing) {
+                throw new NotFoundException('Sipariş bulunamadı');
+            }
             throw new ConflictException(
                 'Yalnızca bekleyen siparişler onaylanabilir',
             );
         }
 
-        order.status = OrderStatus.CONFIRMED;
-
-        return this.orderRepository.save(order);
+        return this.mapRawOrder(result.raw[0] as Record<string, unknown>);
     }
 
 

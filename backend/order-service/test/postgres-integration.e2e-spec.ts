@@ -267,4 +267,167 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
 
     expect(confirmedOrder.userId).toBe(ownerId);
   });
+
+  async function createFreshOrderForOwner(
+    ownerId: string,
+    role: UserRole = UserRole.ADMIN,
+  ) {
+    const token = await jwtService.signAsync(
+      { sub: ownerId, email: `concurrency-${ownerId}@example.com`, role },
+      { expiresIn: 900 },
+    );
+
+    const createRes = await request(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ totalAmount: 325.75, currency: 'TRY' })
+      .expect(201);
+
+    return {
+      orderId: createRes.body.id as string,
+      orderNumber: createRes.body.orderNumber as string,
+      token,
+    };
+  }
+
+  function assertOrderContract(
+    body: Record<string, unknown>,
+    expectedOrderId: string,
+    expectedUserId: string,
+    expectedStatus: OrderStatus,
+  ) {
+    expect(body.id).toBe(expectedOrderId);
+    expect(body.userId).toBe(expectedUserId);
+    expect(typeof body.orderNumber).toBe('string');
+    expect(body.totalAmount).toBe('325.75');
+    expect(body.currency).toBe('TRY');
+    expect(body.status).toBe(expectedStatus);
+    expect(Number.isNaN(Date.parse(String(body.createdAt)))).toBe(false);
+    expect(Number.isNaN(Date.parse(String(body.updatedAt)))).toBe(false);
+  }
+
+  it('Test 1: eş zamanlı iki confirm isteğinden yalnızca biri 200 diğeri 409 döner', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000001';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const [resA, resB] = await Promise.all([
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/confirm`)
+        .set('Authorization', `Bearer ${token}`),
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/confirm`)
+        .set('Authorization', `Bearer ${token}`),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const winner = resA.status === 200 ? resA : resB;
+    assertOrderContract(winner.body, orderId, ownerId, OrderStatus.CONFIRMED);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CONFIRMED);
+    expect(persisted.userId).toBe(ownerId);
+  });
+
+  it('Test 2: eş zamanlı iki cancel isteğinden yalnızca biri 200 diğeri 409 döner', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000002';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const [resA, resB] = await Promise.all([
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/cancel`)
+        .set('Authorization', `Bearer ${token}`),
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/cancel`)
+        .set('Authorization', `Bearer ${token}`),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const winner = resA.status === 200 ? resA : resB;
+    assertOrderContract(winner.body, orderId, ownerId, OrderStatus.CANCELLED);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CANCELLED);
+    expect(persisted.userId).toBe(ownerId);
+  });
+
+  it('Test 3: eş zamanlı confirm ve cancel sonrasında nihai durum cancelled olur ve confirm ile ezilemez', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000003';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const [confirmRes, cancelRes] = await Promise.all([
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/confirm`)
+        .set('Authorization', `Bearer ${token}`),
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/cancel`)
+        .set('Authorization', `Bearer ${token}`),
+    ]);
+
+    expect(cancelRes.status).toBe(200);
+    expect([200, 409]).toContain(confirmRes.status);
+    assertOrderContract(cancelRes.body, orderId, ownerId, OrderStatus.CANCELLED);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CANCELLED);
+    expect(persisted.userId).toBe(ownerId);
+
+    // İptal edilmiş sipariş tekrar confirm edilememeli
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+  });
+
+  it('Test 4: cancel önce kazandığında confirm 409 döner ve cancelled durumu korunur', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000004';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const cancelRes = await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    assertOrderContract(cancelRes.body, orderId, ownerId, OrderStatus.CANCELLED);
+
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CANCELLED);
+  });
+
+  it('Test 5: confirm önce kazandığında ardından cancel 200 döner ve nihai durum cancelled olur', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000005';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const confirmRes = await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    assertOrderContract(confirmRes.body, orderId, ownerId, OrderStatus.CONFIRMED);
+
+    const cancelRes = await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    assertOrderContract(cancelRes.body, orderId, ownerId, OrderStatus.CANCELLED);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CANCELLED);
+  });
 });

@@ -41,6 +41,51 @@ describe('Order Service HTTP Integration', () => {
         return order;
       },
     ),
+    createQueryBuilder: jest.fn(() => {
+      let nextStatus: OrderStatus | undefined;
+      let params: {
+        id?: string;
+        userId?: string;
+        expectedStatus?: OrderStatus;
+        allowedStatuses?: OrderStatus[];
+      } = {};
+
+      const qb: Record<string, jest.Mock> = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn((values: { status?: OrderStatus }) => {
+          nextStatus = values.status;
+          return qb;
+        }),
+        where: jest.fn((_clause: string, whereParams: typeof params) => {
+          params = whereParams;
+          return qb;
+        }),
+        returning: jest.fn().mockReturnThis(),
+        execute: jest.fn(async () => {
+          const order = params.id ? ordersStore.get(params.id) : undefined;
+          if (!order || order.userId !== params.userId) {
+            return { affected: 0, raw: [] };
+          }
+          const allowed = params.allowedStatuses
+            ? params.allowedStatuses
+            : params.expectedStatus
+              ? [params.expectedStatus]
+              : [];
+          if (!allowed.includes(order.status)) {
+            return { affected: 0, raw: [] };
+          }
+          const updated: Order = {
+            ...order,
+            status: nextStatus ?? order.status,
+            updatedAt: new Date(),
+          };
+          ordersStore.set(order.id, updated);
+          return { affected: 1, raw: [updated] };
+        }),
+      };
+
+      return qb;
+    }),
   };
 
   const originalEnv = { ...process.env };

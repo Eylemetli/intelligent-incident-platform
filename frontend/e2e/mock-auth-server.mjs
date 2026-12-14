@@ -59,6 +59,19 @@ const server = http.createServer((req, res) => {
     return
   }
 
+  if (req.method === "GET" && req.url === "/orders") {
+    const auth = req.headers.authorization
+    if (auth === "Bearer e2e-valid-jwt-token") {
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify([]))
+      return
+    }
+
+    res.writeHead(401, { "Content-Type": "application/json" })
+    res.end(JSON.stringify({ message: "Yetkisiz" }))
+    return
+  }
+
   res.writeHead(404, { "Content-Type": "application/json" })
   res.end(JSON.stringify({ message: "Not Found" }))
 })

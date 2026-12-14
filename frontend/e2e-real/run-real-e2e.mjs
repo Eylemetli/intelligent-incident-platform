@@ -9,7 +9,9 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const frontendDir = path.resolve(__dirname, "..")
 const repoRoot = path.resolve(frontendDir, "..")
 const authServiceDir = path.join(repoRoot, "backend", "auth-service")
+const orderServiceDir = path.join(repoRoot, "backend", "order-service")
 const require = createRequire(path.join(authServiceDir, "package.json"))
+const orderRequire = createRequire(path.join(orderServiceDir, "package.json"))
 
 const { Client } = require("pg")
 const { DataSource } = require("typeorm")
@@ -23,6 +25,20 @@ const {
   "migrations",
   "1793698075811-CreateUsersTable.js"
 ))
+const { Order } = orderRequire(
+  path.join(orderServiceDir, "dist", "orders", "entities", "order.entity.js")
+)
+const {
+  CreateOrdersTable1793709965597,
+} = orderRequire(
+  path.join(
+    orderServiceDir,
+    "dist",
+    "database",
+    "migrations",
+    "1793709965597-CreateOrdersTable.js"
+  )
+)
 
 
 function loadEnvDefaults(envPath) {
@@ -46,8 +62,10 @@ const dbPort = Number(process.env.DB_PORT ?? fileEnv.DB_PORT ?? 5432)
 const dbUser = process.env.DB_USERNAME ?? fileEnv.DB_USERNAME ?? "incident_user"
 const dbPassword = process.env.DB_PASSWORD ?? fileEnv.DB_PASSWORD ?? ""
 const testDbName = `iip_test_auth_e2e_${Date.now()}`
+const testOrderDbName = `iip_test_order_e2e_${Date.now()}`
 const authPort = 3101
 const controlPort = 3102
+const orderPort = 3103
 const frontendPort = 3002
 
 const testJwtSecret = "real-e2e-jwt-secret-test-only-32chars"
@@ -91,6 +109,9 @@ async function main() {
   if (!existsSync(path.join(authServiceDir, "dist", "main.js"))) {
     throw new Error("backend/auth-service/dist/main.js not found. Run pnpm build in backend/auth-service first.")
   }
+  if (!existsSync(path.join(orderServiceDir, "dist", "main.js"))) {
+    throw new Error("backend/order-service/dist/main.js not found. Run pnpm build in backend/order-service first.")
+  }
 
   const adminClient = new Client({
     host: dbHost,
@@ -101,9 +122,11 @@ async function main() {
   })
   await adminClient.connect()
   await adminClient.query(`CREATE DATABASE "${testDbName}"`)
+  await adminClient.query(`CREATE DATABASE "${testOrderDbName}"`)
   await adminClient.end()
 
   let authProcess = null
+  let orderProcess = null
   let frontendProcess = null
   let controlServer = null
 
@@ -133,6 +156,34 @@ async function main() {
     if (authProcess) {
       await killProcessTree(authProcess)
       authProcess = null
+    }
+  }
+
+  const startOrderService = async () => {
+    if (orderProcess && !orderProcess.killed) return
+    orderProcess = spawn(process.execPath, [path.join(orderServiceDir, "dist", "main.js")], {
+      cwd: orderServiceDir,
+      env: {
+        ...process.env,
+        NODE_ENV: "test",
+        PORT: String(orderPort),
+        DB_HOST: dbHost,
+        DB_PORT: String(dbPort),
+        DB_USERNAME: dbUser,
+        DB_PASSWORD: dbPassword,
+        DB_DATABASE: testOrderDbName,
+        JWT_SECRET: testJwtSecret,
+        CORS_ORIGINS: `http://127.0.0.1:${frontendPort}`,
+      },
+      stdio: "pipe",
+    })
+    await waitForHttp(`http://127.0.0.1:${orderPort}/health`, 30_000)
+  }
+
+  const stopOrderService = async () => {
+    if (orderProcess) {
+      await killProcessTree(orderProcess)
+      orderProcess = null
     }
   }
 
@@ -175,6 +226,42 @@ async function main() {
 
       console.log(`[real-e2e] Verified database: ${testDbName}`)
 
+      const orderExtClient = new Client({
+        host: dbHost,
+        port: dbPort,
+        user: dbUser,
+        password: dbPassword,
+        database: testOrderDbName,
+      })
+      await orderExtClient.connect()
+      await orderExtClient.query('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"')
+      await orderExtClient.end()
+
+      const orderMigrationDs = new DataSource({
+        type: "postgres",
+        host: dbHost,
+        port: dbPort,
+        username: dbUser,
+        password: dbPassword,
+        database: testOrderDbName,
+        entities: [Order],
+        migrations: [CreateOrdersTable1793709965597],
+        synchronize: false,
+      })
+      await orderMigrationDs.initialize()
+      try {
+        await orderMigrationDs.runMigrations()
+        const [orderDbInfo] = await orderMigrationDs.query(
+          "SELECT current_database() AS database"
+        )
+        if (orderDbInfo.database !== testOrderDbName) {
+          throw new Error("Order database isolation check failed")
+        }
+        console.log(`[real-e2e] Verified database: ${testOrderDbName}`)
+      } finally {
+        await orderMigrationDs.destroy()
+      }
+
       // Seed için test ortamı değişkenleri
       const seedEnv = {
         ...process.env,
@@ -189,7 +276,7 @@ async function main() {
         DB_DATABASE: testDbName,
       }
 
-      const { seedDemoAccounts } = require(path.join(
+const { seedDemoAccounts } = require(path.join(
         authServiceDir,
         "dist",
         "database",
@@ -213,6 +300,7 @@ async function main() {
     }
 
     await startAuthService()
+    await startOrderService()
 
     controlServer = http.createServer(async (req, res) => {
       if (req.method === "POST" && req.url === "/stop-auth") {
@@ -225,6 +313,46 @@ async function main() {
         await startAuthService()
         res.writeHead(200, { "Content-Type": "application/json" })
         res.end(JSON.stringify({ started: true }))
+        return
+      }
+      if (req.method === "POST" && req.url === "/stop-order") {
+        await stopOrderService()
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ stopped: true }))
+        return
+      }
+      if (req.method === "POST" && req.url === "/start-order") {
+        await startOrderService()
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ started: true }))
+        return
+      }
+      if (req.method === "GET" && req.url?.startsWith("/db-order")) {
+        const parsedUrl = new URL(req.url, `http://127.0.0.1:${controlPort}`)
+        const id = parsedUrl.searchParams.get("id")
+        if (!id) {
+          res.writeHead(400)
+          res.end()
+          return
+        }
+        const dbClient = new Client({
+          host: dbHost,
+          port: dbPort,
+          user: dbUser,
+          password: dbPassword,
+          database: testOrderDbName,
+        })
+        try {
+          await dbClient.connect()
+          const result = await dbClient.query(
+            "SELECT id, user_id, order_number, total_amount, currency, status FROM orders WHERE id = $1",
+            [id]
+          )
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify(result.rows[0] ?? null))
+        } finally {
+          await dbClient.end().catch(() => {})
+        }
         return
       }
       res.writeHead(404)
@@ -257,6 +385,7 @@ async function main() {
           ...process.env,
           NODE_ENV: "development",
           AUTH_SERVICE_URL: `http://127.0.0.1:${authPort}`,
+          ORDER_SERVICE_URL: `http://127.0.0.1:${orderPort}`,
           APP_ORIGIN: `http://127.0.0.1:${frontendPort}`,
         },
         stdio: "inherit",
@@ -304,6 +433,7 @@ async function main() {
     if (controlServer) {
       await new Promise((resolve) => controlServer.close(resolve))
     }
+    await stopOrderService()
     await stopAuthService()
     await killProcessTree(frontendProcess)
 
@@ -316,11 +446,13 @@ async function main() {
     })
     try {
       await cleanupClient.connect()
-      await cleanupClient.query(
-        `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
-        [testDbName]
-      )
-      await cleanupClient.query(`DROP DATABASE IF EXISTS "${testDbName}"`)
+      for (const dbToDrop of [testDbName, testOrderDbName]) {
+        await cleanupClient.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`,
+          [dbToDrop]
+        )
+        await cleanupClient.query(`DROP DATABASE IF EXISTS "${dbToDrop}"`)
+      }
     } finally {
       await cleanupClient.end().catch(() => { })
     }

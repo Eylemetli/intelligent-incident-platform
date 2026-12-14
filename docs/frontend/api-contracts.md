@@ -273,3 +273,18 @@ Kullanıcıya açık `GET /notifications` yoktur. Otomasyon çalışması veya s
 - `429` gövdesi controller'da özelleştirilmemiştir; Nest throttler varsayılanını kullanır.
 - Canlı `JWT_EXPIRES_IN_SECONDS` değeri kodda sabit değildir.
 - Servislerin Kubernetes içindeki DNS adları bu HTTP katmanında yoktur. Tarayıcı entegrasyonu için baz adresler ayrıca yapılandırılacaktır.
+
+
+## Order BFF Contracts (Phase 3 Completed)
+
+- `GET /api/orders` → `GET /orders` (`200 Order[]`)
+- `POST /api/orders` → `POST /orders` (`{ totalAmount: number, currency?: string }`, `.strict()`, `201 Order`)
+- `GET /api/orders/[id]` → `GET /orders/:id` (UUID doğrulamalı, `200 Order` / `404`)
+- `PATCH /api/orders/[id]/confirm` → `PATCH /orders/:id/confirm` (`admin`, `manager`, `pending -> confirmed`, `200` / `403` / `404` / `409`)
+- `PATCH /api/orders/[id]/cancel` → `PATCH /orders/:id/cancel` (`admin`, `manager`, `developer`, `pending|confirmed -> cancelled`, `200` / `404` / `409`)
+
+
+## Payment Read Endpoints (Phase 4.2)
+
+- `GET /payments` → `PaymentsController.findAll` / `PaymentsService.findAll(userId)` (`JwtAuthGuard`, tüm roller, `where: { userId }`, `order: { createdAt: 'DESC', id: 'DESC' }`, `200 Payment[]`).
+- `GET /payments/:id` → `PaymentsController.findOne` / `PaymentsService.findOne(id, userId)` (`JwtAuthGuard`, `ParseUUIDPipe`, `where: { id, userId }`, `200 Payment` / `400` / `401` / `404`).

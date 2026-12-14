@@ -63,3 +63,9 @@
 - **Profil Veri Akışı:** `(dashboard)/layout.tsx` sunucu oturumundan yalnızca güvenli `{ id, email, role }` alanlarını `AppShell` → `AppSidebar` → `ProfileDropdown` bileşenine aktarır; JWT istemci bileşenlerine geçirilmez.
 - **Rol Etiketleri:** `admin` → `Yönetici`, `manager` → `Operasyon Yöneticisi`, `developer` → `Geliştirici`. Ad soyad alanı backend'de bulunmadığı için e-posta yerel kısmından türetilen görünen ad ve baş harf avatarı kullanılır.
 - **Çıkış Akışı (`useLogoutMutation`):** `DELETE /api/session` çağrılır → başarıda bekleyen TanStack Query istekleri `cancelQueries()` ile iptal edilip `queryClient.clear()` ile önbellek temizlenir → `window.location.replace("/login")` ile tam sayfa yönlendirmesi yapılarak eski App Router önbelleğinin korunması önlenir. `localStorage.clear()` kullanılmaz; `incidentops-theme` tema tercihi korunur.
+
+
+## Order Management Architecture (Phase 3)
+
+- **Özellik Modülü:** `src/features/orders/` (`api/orders-api.ts`, `hooks/use-orders.ts`, `hooks/use-order.ts`, `hooks/use-create-order.ts`, `hooks/use-confirm-order.ts`, `hooks/use-cancel-order.ts`, `components/orders-table.tsx`, `components/create-order-dialog.tsx`, `components/order-detail.tsx`, `components/order-actions.tsx`).
+- **Önbellek İzolasyonu:** `orderKeys.list(userId)` ve `orderKeys.detail(userId, orderId)` kullanıcı kimliğine göre ayrıştırılır; çıkışta `queryClient.clear()` ile temizlenir.
