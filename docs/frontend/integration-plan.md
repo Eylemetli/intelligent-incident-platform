@@ -290,3 +290,12 @@ Eylem düzeyi:
 - **BFF Routes:** `GET /api/incidents`, `POST /api/incidents`, `GET /api/incidents/[id]`, `PATCH /api/incidents/[id]/status` (`INCIDENT_SERVICE_URL=http://localhost:3004`).
 - **Frontend Feature:** `src/features/incidents/` (`incidents-api.ts`, `use-incidents.ts`, `format-incident.ts`, `incidents-table.tsx`, `create-incident-dialog.tsx`, `incident-detail.tsx`) and routes `/incidents`, `/incidents/[id]`.
 - **RBAC:** `admin` and `manager` can list, view, create manual incidents, and update status (`open` -> `investigating` -> `resolved`); `developer` has read-only access.
+
+
+## Step 60 — Dashboard Real Data Integration
+
+- **Data Source:** Reuses `useIncidents(userId)` (`GET /api/incidents`).
+- **Metrics:** `Toplam Olay`, `Aktif Olay` (`open` | `investigating`), `Kritik Olay` (unresolved `critical`), `Çözülen Olay` (`resolved`).
+- **Charts:** 7-day trend (`createdAt` vs `resolvedAt`, local calendar-day boundaries) and severity distribution (`low`, `medium`, `high`, `critical`) using Recharts.
+- **Recent Incidents:** Top 5 most recent incidents linking to `/incidents/[id]` and `/incidents`.
+- **Service Health:** Preserved as `unknown` (deferred to Step 61).

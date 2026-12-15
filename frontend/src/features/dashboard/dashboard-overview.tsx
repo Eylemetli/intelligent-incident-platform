@@ -1,17 +1,34 @@
+"use client"
+
+import { useMemo } from "react"
 import {
+  Activity,
+  AlertCircle,
   CircleCheck,
-  Server,
+  RefreshCw,
   ShieldAlert,
   Siren,
 } from "lucide-react"
 
-import { ChartDesignPreview } from "./chart-design-preview"
-import { IncidentTrendChart } from "./incident-trend-chart"
-import { RecentIncidentsTable } from "./recent-incidents-table"
-import { ServiceHealthCard } from "./service-health-card"
-import { SeverityDistributionChart } from "./severity-distribution-chart"
-import { SummaryCard } from "./summary-card"
-import type { ServiceHealthItem } from "./types"
+import { Button } from "@/components/ui/button"
+import {
+  buildIncidentTrendData,
+  buildSeverityDistribution,
+  calculateDashboardMetrics,
+  getRecentIncidents,
+} from "@/features/dashboard/dashboard-metrics"
+import { IncidentTrendChart } from "@/features/dashboard/incident-trend-chart"
+import { RecentIncidentsTable } from "@/features/dashboard/recent-incidents-table"
+import { ServiceHealthCard } from "@/features/dashboard/service-health-card"
+import { SeverityDistributionChart } from "@/features/dashboard/severity-distribution-chart"
+import { SummaryCard } from "@/features/dashboard/summary-card"
+import type { ServiceHealthItem } from "@/features/dashboard/types"
+import { useIncidents } from "@/features/incidents/hooks/use-incidents"
+import { formatIncidentDate } from "@/features/incidents/utils/format-incident"
+
+interface DashboardOverviewProps {
+  userId: string
+}
 
 const services: ServiceHealthItem[] = [
   { id: "auth", name: "Kimlik Doğrulama Servisi", status: "unknown" },
@@ -20,46 +37,144 @@ const services: ServiceHealthItem[] = [
   { id: "incident", name: "Olay Yönetimi Servisi", status: "unknown" },
 ]
 
-export function DashboardOverview() {
+export function DashboardOverview({ userId }: DashboardOverviewProps) {
+  const incidentsQuery = useIncidents(userId)
+  const incidents = incidentsQuery.data
+  const hasData = incidents !== undefined
+
+  const metrics = useMemo(
+    () => (incidents ? calculateDashboardMetrics(incidents) : null),
+    [incidents]
+  )
+  const trendData = useMemo(
+    () => (incidents ? buildIncidentTrendData(incidents) : []),
+    [incidents]
+  )
+  const severityData = useMemo(
+    () => (incidents ? buildSeverityDistribution(incidents) : []),
+    [incidents]
+  )
+  const recentIncidents = useMemo(
+    () => (incidents ? getRecentIncidents(incidents, 5) : []),
+    [incidents]
+  )
+
+  const lastUpdatedLabel = incidentsQuery.dataUpdatedAt
+    ? formatIncidentDate(new Date(incidentsQuery.dataUpdatedAt).toISOString())
+    : null
+
   return (
     <div className="flex flex-col gap-6">
-      <header className="flex flex-col gap-1">
-        <h2 className="text-lg font-semibold">Kontrol Paneli</h2>
-        <p className="text-sm text-muted-foreground">
-          Sistem sağlığı ve operasyonel durum
-        </p>
+      <header className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-1">
+          <h2 className="text-lg font-semibold">Kontrol Paneli</h2>
+          <p className="text-sm text-muted-foreground">
+            Sistem olayları ve operasyonel özet
+            {lastUpdatedLabel ? ` • Son güncelleme: ${lastUpdatedLabel}` : ""}
+          </p>
+        </div>
+
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => incidentsQuery.refetch()}
+          disabled={incidentsQuery.isFetching}
+          className="gap-2 self-start sm:self-auto"
+        >
+          <RefreshCw
+            className={`h-4 w-4 ${incidentsQuery.isFetching ? "animate-spin" : ""}`}
+          />
+          Yenile
+        </Button>
       </header>
+
+      {incidentsQuery.isError ? (
+        <div
+          role="alert"
+          className="flex flex-col gap-3 rounded-md border border-destructive/40 bg-destructive/5 p-4 text-sm sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex items-start gap-2 text-destructive">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              {hasData
+                ? "Veriler yenilenemedi; gösterilen istatistikler güncel olmayabilir."
+                : incidentsQuery.error instanceof Error
+                  ? incidentsQuery.error.message
+                  : "Olay verileri alınamadı."}
+            </span>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => incidentsQuery.refetch()}
+          >
+            Tekrar Dene
+          </Button>
+        </div>
+      ) : null}
 
       <section aria-label="Özet" className="grid grid-cols-2 gap-4 xl:grid-cols-4">
         <SummaryCard
-          title="Aktif Servisler"
-          value="—"
-          icon={Server}
+          title="Toplam Olay"
+          value={
+            incidentsQuery.isLoading
+              ? "..."
+              : metrics
+                ? String(metrics.total)
+                : "—"
+          }
+          icon={Activity}
           tone="primary"
         />
         <SummaryCard
-          title="Açık Olaylar"
-          value="—"
+          title="Aktif Olay"
+          value={
+            incidentsQuery.isLoading
+              ? "..."
+              : metrics
+                ? String(metrics.active)
+                : "—"
+          }
           icon={Siren}
           tone="warning"
         />
         <SummaryCard
-          title="Kritik Olaylar"
-          value="—"
+          title="Kritik Olay"
+          value={
+            incidentsQuery.isLoading
+              ? "..."
+              : metrics
+                ? String(metrics.critical)
+                : "—"
+          }
           icon={ShieldAlert}
           tone="critical"
         />
         <SummaryCard
-          title="Çözülen Olaylar"
-          value="—"
+          title="Çözülen Olay"
+          value={
+            incidentsQuery.isLoading
+              ? "..."
+              : metrics
+                ? String(metrics.resolved)
+                : "—"
+          }
           icon={CircleCheck}
           tone="success"
         />
       </section>
 
       <section aria-label="Grafikler" className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        <IncidentTrendChart />
-        <SeverityDistributionChart />
+        <IncidentTrendChart
+          data={trendData}
+          isLoading={incidentsQuery.isLoading}
+          hasIncidents={Boolean(incidents && incidents.length > 0)}
+        />
+        <SeverityDistributionChart
+          data={severityData}
+          isLoading={incidentsQuery.isLoading}
+          hasIncidents={Boolean(incidents && incidents.length > 0)}
+        />
       </section>
 
       <section aria-label="Servis durumları" className="flex flex-col gap-3">
@@ -71,8 +186,10 @@ export function DashboardOverview() {
         </div>
       </section>
 
-      <RecentIncidentsTable />
-      <ChartDesignPreview />
+      <RecentIncidentsTable
+        incidents={recentIncidents}
+        isLoading={incidentsQuery.isLoading}
+      />
     </div>
   )
 }

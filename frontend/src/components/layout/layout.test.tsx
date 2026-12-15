@@ -56,9 +56,9 @@ describe("Phase 1.4 Frontend Temel Testleri", () => {
     ).toHaveAttribute("aria-current", "page")
   })
 
-  it("Dashboard son olaylar tablosu API entegrasyonu öncesinde doğru empty state gösterir", () => {
+  it("Dashboard son olaylar tablosu boş durumda doğru empty state gösterir", () => {
     render(<RecentIncidentsTable />)
-    expect(screen.getByText("Olay verileri henüz alınmadı.")).toBeInTheDocument()
+    expect(screen.getByText("Gösterilecek olay kaydı bulunmuyor.")).toBeInTheDocument()
   })
 
   it("masaüstünde sidebar açma ve kapatma düğmesi data-state değerini değiştirir", async () => {

@@ -1,77 +1,87 @@
 "use client"
 
 import {
-  Area,
-  AreaChart,
   CartesianGrid,
+  Legend,
+  Line,
+  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts"
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
+import { Skeleton } from "@/components/ui/skeleton"
+import type { IncidentTrendPoint } from "@/features/dashboard/dashboard-metrics"
 
-import type { IncidentTrendPoint } from "./types"
+interface IncidentTrendChartProps {
+  data?: IncidentTrendPoint[]
+  isLoading?: boolean
+  hasIncidents?: boolean
+}
 
 export function IncidentTrendChart({
-  data,
-}: {
-  data?: IncidentTrendPoint[]
-}) {
-  const hasData = Boolean(data && data.length > 0)
-
+  data = [],
+  isLoading = false,
+  hasIncidents = false,
+}: IncidentTrendChartProps) {
   return (
-    <Card className="min-w-0 shadow-panel">
+    <Card>
       <CardHeader>
-        <CardTitle>Olay Yoğunluğu</CardTitle>
+        <CardTitle className="text-base">Son 7 Gün Olay Eğilimi</CardTitle>
+        <CardDescription>
+          Oluşturulan ve çözülen olayların günlük dağılımı
+        </CardDescription>
       </CardHeader>
       <CardContent>
-        {hasData ? (
-          <div className="h-64 min-w-0">
+        {isLoading ? (
+          <Skeleton className="h-[240px] w-full" />
+        ) : !hasIncidents ? (
+          <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed text-sm text-muted-foreground">
+            Grafik için henüz olay verisi bulunmuyor.
+          </div>
+        ) : (
+          <div className="h-[240px] w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart
-                data={data}
-                margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
-              >
-                <CartesianGrid stroke="var(--border)" vertical={false} />
+              <LineChart data={data} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
                 <XAxis
                   dataKey="label"
-                  tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                  tickLine={false}
-                  axisLine={false}
+                  tick={{ fontSize: 12 }}
+                  className="text-muted-foreground"
                 />
                 <YAxis
                   allowDecimals={false}
-                  width={32}
-                  tick={{ fill: "var(--muted-foreground)", fontSize: 12 }}
-                  tickLine={false}
-                  axisLine={false}
+                  tick={{ fontSize: 12 }}
+                  className="text-muted-foreground"
                 />
-                <Tooltip
-                  contentStyle={{
-                    background: "var(--popover)",
-                    border: "1px solid var(--border)",
-                    borderRadius: "var(--radius)",
-                    color: "var(--popover-foreground)",
-                    fontSize: 12,
-                  }}
-                />
-                <Area
+                <Tooltip />
+                <Legend />
+                <Line
                   type="monotone"
-                  dataKey="count"
-                  name="Olay"
-                  stroke="var(--chart-1)"
-                  fill="var(--chart-1)"
-                  fillOpacity={0.18}
+                  dataKey="createdCount"
+                  name="Oluşturulan Olaylar"
+                  stroke="#6366f1"
                   strokeWidth={2}
+                  dot={{ r: 3 }}
                 />
-              </AreaChart>
+                <Line
+                  type="monotone"
+                  dataKey="resolvedCount"
+                  name="Çözülen Olaylar"
+                  stroke="#10b981"
+                  strokeWidth={2}
+                  dot={{ r: 3 }}
+                />
+              </LineChart>
             </ResponsiveContainer>
-          </div>
-        ) : (
-          <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-border px-4 text-center text-sm text-muted-foreground">
-            Olay yoğunluğu verisi henüz alınmadı.
           </div>
         )}
       </CardContent>

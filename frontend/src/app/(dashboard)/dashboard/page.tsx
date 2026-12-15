@@ -17,5 +17,5 @@ export default async function DashboardPage() {
     return <AuthServiceUnavailable message={session.message} />
   }
 
-  return <DashboardOverview />
+  return <DashboardOverview userId={session.user.id} />
 }

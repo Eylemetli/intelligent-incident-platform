@@ -1,92 +1,86 @@
 "use client"
 
-import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from "recharts"
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts"
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
+import { Skeleton } from "@/components/ui/skeleton"
+import type { SeverityDistributionItem } from "@/features/dashboard/dashboard-metrics"
+import type { IncidentSeverity } from "@/lib/incidents/schemas"
 
-import { severityLabel } from "./incident-badges"
-import type { IncidentSeverity, SeverityCount } from "./types"
+interface SeverityDistributionChartProps {
+  data?: SeverityDistributionItem[]
+  isLoading?: boolean
+  hasIncidents?: boolean
+}
 
-const severityColor: Record<IncidentSeverity, string> = {
-  low: "var(--chart-5)",
-  medium: "var(--chart-1)",
-  high: "var(--chart-3)",
-  critical: "var(--chart-4)",
+const SEVERITY_COLORS: Record<IncidentSeverity, string> = {
+  low: "#64748b",
+  medium: "#f59e0b",
+  high: "#f97316",
+  critical: "#ef4444",
 }
 
 export function SeverityDistributionChart({
-  data,
-}: {
-  data?: SeverityCount[]
-}) {
-  const slices = (data ?? []).filter((item) => item.count > 0)
-  const hasData = slices.length > 0
-
+  data = [],
+  isLoading = false,
+  hasIncidents = false,
+}: SeverityDistributionChartProps) {
   return (
-    <Card className="min-w-0 shadow-panel">
+    <Card>
       <CardHeader>
-        <CardTitle>Önem Derecesi Dağılımı</CardTitle>
+        <CardTitle className="text-base">Önem Derecesi Dağılımı</CardTitle>
+        <CardDescription>
+          Tüm olay kayıtlarının önem derecesine göre dağılımı
+        </CardDescription>
       </CardHeader>
       <CardContent>
-        {hasData ? (
-          <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_10rem] sm:items-center">
-            <div className="h-64 min-w-0">
-              <ResponsiveContainer width="100%" height="100%">
-                <PieChart>
-                  <Pie
-                    data={slices.map((item) => ({
-                      ...item,
-                      name: severityLabel[item.severity],
-                    }))}
-                    dataKey="count"
-                    nameKey="name"
-                    innerRadius="62%"
-                    outerRadius="82%"
-                    paddingAngle={3}
-                    stroke="var(--card)"
-                  >
-                    {slices.map((item) => (
-                      <Cell
-                        key={item.severity}
-                        fill={severityColor[item.severity]}
-                      />
-                    ))}
-                  </Pie>
-                  <Tooltip
-                    contentStyle={{
-                      background: "var(--popover)",
-                      border: "1px solid var(--border)",
-                      borderRadius: "var(--radius)",
-                      color: "var(--popover-foreground)",
-                      fontSize: 12,
-                    }}
-                  />
-                </PieChart>
-              </ResponsiveContainer>
-            </div>
-            <ul className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-1">
-              {slices.map((item) => (
-                <li
-                  key={item.severity}
-                  className="flex items-center justify-between gap-3"
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <span
-                      className="size-2 shrink-0 rounded-full"
-                      style={{ background: severityColor[item.severity] }}
-                    />
-                    <span className="truncate">{severityLabel[item.severity]}</span>
-                  </span>
-                  <span className="tabular-nums text-muted-foreground">
-                    {item.count}
-                  </span>
-                </li>
-              ))}
-            </ul>
+        {isLoading ? (
+          <Skeleton className="h-[240px] w-full" />
+        ) : !hasIncidents ? (
+          <div className="flex h-[240px] items-center justify-center rounded-md border border-dashed text-sm text-muted-foreground">
+            Dağılım için henüz olay verisi bulunmuyor.
           </div>
         ) : (
-          <div className="flex h-64 items-center justify-center rounded-lg border border-dashed border-border px-4 text-center text-sm text-muted-foreground">
-            Önem derecesi dağılımı henüz alınmadı.
+          <div className="h-[240px] w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={data} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
+                <CartesianGrid strokeDasharray="3 3" className="stroke-muted" />
+                <XAxis
+                  dataKey="label"
+                  tick={{ fontSize: 12 }}
+                  className="text-muted-foreground"
+                />
+                <YAxis
+                  allowDecimals={false}
+                  tick={{ fontSize: 12 }}
+                  className="text-muted-foreground"
+                />
+                <Tooltip />
+                <Bar dataKey="count" name="Olay Sayısı" radius={[4, 4, 0, 0]}>
+                  {data.map((entry) => (
+                    <Cell
+                      key={entry.severity}
+                      fill={SEVERITY_COLORS[entry.severity]}
+                    />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
           </div>
         )}
       </CardContent>
