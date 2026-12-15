@@ -283,3 +283,10 @@ Eylem düzeyi:
 - **Frontend Feature:** `src/features/payments/` (`payments-api.ts`, `use-payments.ts`, `format-payment.ts`, `payments-table.tsx`, `create-payment-dialog.tsx`, `payment-detail.tsx`, `process-payment-dialog.tsx`) and routes `/payments`, `/payments/[id]`.
 - **RBAC:** `admin` and `manager` can list, view, create, and process own pending payments; `developer` can list, view, and create own payments, but cannot process payments.
 - **Verification:** `tsc --noEmit` (0 errors), `eslint .` (0 errors, 1 existing warning), `vitest run --maxWorkers=1` (13 files, 79 tests passed), `next build` (passed).
+
+
+## Step 59 — Incident Frontend Integration
+
+- **BFF Routes:** `GET /api/incidents`, `POST /api/incidents`, `GET /api/incidents/[id]`, `PATCH /api/incidents/[id]/status` (`INCIDENT_SERVICE_URL=http://localhost:3004`).
+- **Frontend Feature:** `src/features/incidents/` (`incidents-api.ts`, `use-incidents.ts`, `format-incident.ts`, `incidents-table.tsx`, `create-incident-dialog.tsx`, `incident-detail.tsx`) and routes `/incidents`, `/incidents/[id]`.
+- **RBAC:** `admin` and `manager` can list, view, create manual incidents, and update status (`open` -> `investigating` -> `resolved`); `developer` has read-only access.

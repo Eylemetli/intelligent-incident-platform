@@ -296,3 +296,11 @@ Kullanıcıya açık `GET /notifications` yoktur. Otomasyon çalışması veya s
 - `POST /api/payments` → `POST /payments` (body: `{ orderId, amount, currency? }`, same-origin + JSON content-type)
 - `GET /api/payments/[id]` → `GET /payments/:id` (UUID param validation)
 - `PATCH /api/payments/[id]/process` → `PATCH /payments/:id/process` (body: `{ result: "success" } | { result: "failed", failureReason }`, same-origin + JSON content-type)
+
+
+## Incident BFF Endpoints
+
+- `GET /api/incidents` → `GET /incidents`
+- `POST /api/incidents` → `POST /incidents` (body: `{ title, description, sourceService, severity?, errorCode? }`, same-origin + JSON content-type)
+- `GET /api/incidents/[id]` → `GET /incidents/:id` (UUID param validation)
+- `PATCH /api/incidents/[id]/status` → `PATCH /incidents/:id/status` (body: `{ status: "open" | "investigating" | "resolved" }`, same-origin + JSON content-type)
