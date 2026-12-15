@@ -38,6 +38,9 @@ export class Order {
     })
     status: OrderStatus;
 
+    @Column({ name: 'payment_reservation_id', type: 'uuid', nullable: true })
+    paymentReservationId: string | null;
+
     @CreateDateColumn({ name: 'created_at' })
     createdAt: Date;
 

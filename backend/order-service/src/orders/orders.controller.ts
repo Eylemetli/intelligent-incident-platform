@@ -16,6 +16,12 @@ import { CreateOrderDto } from './dto/create-order.dto';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { AuthenticatedRequest } from '../auth/interfaces/authenticated-request.interface';
 import { UserRole } from '../auth/enums/user-role.enum';
+import { Order } from './entities/order.entity';
+
+function toPublicOrder(order: Order): Omit<Order, 'paymentReservationId'> {
+    const { paymentReservationId: _ignored, ...publicOrder } = order;
+    return publicOrder;
+}
 
 @Controller('orders')
 @UseGuards(JwtAuthGuard)
@@ -26,43 +32,44 @@ export class OrdersController {
 
 
     @Post()
-    create(
+    async create(
         @Body() dto: CreateOrderDto,
         @Req() request: AuthenticatedRequest,
     ) {
-        return this.ordersService.create(dto, request.user!.sub);
+        return toPublicOrder(await this.ordersService.create(dto, request.user!.sub));
     }
 
 
     @Get()
-    findAll(@Req() request: AuthenticatedRequest) {
-        return this.ordersService.findAll(request.user!.sub);
+    async findAll(@Req() request: AuthenticatedRequest) {
+        const orders = await this.ordersService.findAll(request.user!.sub);
+        return orders.map(toPublicOrder);
     }
 
     @Get(':id')
-    findOne(
+    async findOne(
         @Param('id', ParseUUIDPipe) id: string,
         @Req() request: AuthenticatedRequest,
     ) {
-        return this.ordersService.findOne(id, request.user!.sub);
+        return toPublicOrder(await this.ordersService.findOne(id, request.user!.sub));
     }
 
     @Patch(':id/cancel')
-    cancel(
+    async cancel(
         @Param('id', ParseUUIDPipe) id: string,
         @Req() request: AuthenticatedRequest,
     ) {
-        return this.ordersService.cancel(id, request.user!.sub);
+        return toPublicOrder(await this.ordersService.cancel(id, request.user!.sub));
     }
     //endpoint hem JWT doğrulamasından hem de rol kontrolünden geçer.
     @Patch(':id/confirm')
     @UseGuards(RolesGuard)
     @Roles(UserRole.ADMIN, UserRole.MANAGER)
-    confirm(
+    async confirm(
         @Param('id', ParseUUIDPipe) id: string,
         @Req() request: AuthenticatedRequest,
     ) {
-        return this.ordersService.confirm(id, request.user!.sub);
+        return toPublicOrder(await this.ordersService.confirm(id, request.user!.sub));
     }
 
 

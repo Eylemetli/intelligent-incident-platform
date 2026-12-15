@@ -236,3 +236,50 @@ Eylem düzeyi:
 ## Phase 4.2 — Payment List and Detail Backend Endpoints
 
 - `backend/payment-service` içine `GET /payments` ve `GET /payments/:id` (owner-scoped, `createdAt DESC, id DESC` sıralı) uçları eklendi; unit ve HTTP entegrasyon testleri genişletildi.
+
+
+## Phase 4.3.2 — Order Service Payment Reservation Infrastructure
+
+- **Migration:** `1797270000000-AddOrderPaymentReservations.ts` (`orders.payment_reservation_id` + `order_payment_reservations` tablosu).
+- **Dahili Uçlar (`InternalOrdersController`, `X-Service-Key` + `INTERNAL_SERVICE_KEY`):** `POST /internal/orders/:id/reserve-payment`, `POST /internal/orders/:id/mark-paid`, `POST /internal/orders/:id/release-payment`.
+- **İptal Koruması:** `OrdersService.cancel` artık `AND paymentReservationId IS NULL` koşulunu zorunlu kılar (`409`).
+- **Kalan Sınırlama:** Payment Service tarafındaki koordinasyon ve Outbox teslimatı Phase 4.3.3–4.3.4 kapsamındadır.
+
+
+## Phase 4.3.3 — Payment Service Durable Processing Coordination
+
+- **Migration:** `1797280000000-AddPaymentProcessingCoordination.ts` (`payments.processing_state`, `processing_result`, `processing_failure_reason` + `IDX_payments_processing_recovery`).
+- **Koordinasyon (`PaymentCoordinationService`):** `acquireProcessingIntent` (`none -> reserving`), `reserveOrderForPayment` (`POST /internal/orders/:id/reserve-payment` + `X-Service-Key`), `markReservationAcquired` (`reserving -> reserved`), ve `coordinateReservation`.
+- **Public API:** `PaymentsController` `toPublicPayment` ile `processing_*` alanlarını dışa açmaz; mevcut `process()` akışı Phase 4.3.4'e kadar korunur.
+
+
+## Phase 4.3.4 — Payment Outcome Transactional Outbox Integration
+
+- **`PaymentCoordinationService.finalizeCoordinatedPayment` & `processCoordinated`:** `processing_state = 'reserved'` doğrulamasıyla tek transaction içinde `Payment` (`success` veya `failed`, `processing_state = 'completed'`) ve ilgili `OutboxEvent` kayıtlarını (`payment.succeeded` veya bağımsız `payment.failed` + `payment.reservation_release`) yazar.
+- **`OutboxWorker` Yönlendirmesi:** `payment.succeeded` → `POST /internal/orders/:orderId/mark-paid`, `payment.reservation_release` → `POST /internal/orders/:orderId/release-payment` (`X-Service-Key: INTERNAL_SERVICE_KEY`), `payment.failed` → Incident Service.
+- **Aktivasyon Sınırı:** Recovery worker Phase 4.3.5'te tamamlanana kadar public `PATCH /payments/:id/process` ucu mevcut akışında tutulmuştur.
+
+
+## Phase 4.3.5 — Payment Crash Recovery, Retry and Safe Activation
+
+- **Migration:** `1797290000000-AddPaymentRecoveryLeaseFields.ts` (`recovery_attempts`, `recovery_next_attempt_at`, `recovery_locked_at`, `recovery_locked_by`, `recovery_last_error`).
+- **Recovery Worker (`PaymentRecoveryWorker`):** `FOR UPDATE SKIP LOCKED` ve 60s kilit süresiyle `reserving` / `reserved` ödemeleri kurtarır; geçici hatalarda üstel geri çekilme (`5s..300s`), `reserving` sırasında kesin `404`/`409` reddinde `abandoned` yapar.
+- **Aktivasyon:** `PaymentsService.process()` artık `PaymentCoordinationService.processCoordinated()` üzerinden çalışır; eski koordinesiz yol kaldırılmıştır.
+
+
+## Phase 4.3.6 — Real Cross-Service Payment Consistency Verification
+
+- **4 Live Services Verified:** `auth-service` (3111), `order-service` (3112), `payment-service` (3113), `incident-service` (3114) against isolated temporary PostgreSQL databases.
+- **Verified Flows:**
+  - `Auth -> Order -> Payment -> Outbox Worker -> Incident -> Notification Queue` end-to-end flow passed with `payment.failed` and `payment.reservation_release` outbox events.
+  - Cross-service ownership and `payment.succeeded` outbox creation passed.
+  - Isolated Payment Service PostgreSQL suite (5/5) verified concurrent intent acquisition, concurrent finalization, lease fencing, atomic abandonment + `payment.reservation_release` outbox, and worker recovery.
+- **Migration Readiness:** Development databases have not been migrated. Migrations must be applied in order (`AddOrderPaymentReservations` on Order Service; `AddPaymentProcessingCoordination` and `AddPaymentRecoveryLeaseFields` on Payment Service) before starting the updated services.
+
+
+## Phase 4.4 / Steps 58.4–58.9 — Payment Frontend Integration
+
+- **BFF Routes:** `GET /api/payments`, `POST /api/payments`, `GET /api/payments/[id]`, `PATCH /api/payments/[id]/process` (`PAYMENT_SERVICE_URL=http://localhost:3003`).
+- **Frontend Feature:** `src/features/payments/` (`payments-api.ts`, `use-payments.ts`, `format-payment.ts`, `payments-table.tsx`, `create-payment-dialog.tsx`, `payment-detail.tsx`, `process-payment-dialog.tsx`) and routes `/payments`, `/payments/[id]`.
+- **RBAC:** `admin` and `manager` can list, view, create, and process own pending payments; `developer` can list, view, and create own payments, but cannot process payments.
+- **Verification:** `tsc --noEmit` (0 errors), `eslint .` (0 errors, 1 existing warning), `vitest run --maxWorkers=1` (13 files, 79 tests passed), `next build` (passed).

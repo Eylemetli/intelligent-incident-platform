@@ -6,7 +6,9 @@ import { Client } from 'pg';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { Order, OrderStatus } from '../src/orders/entities/order.entity';
+import { OrderPaymentReservation } from '../src/orders/entities/order-payment-reservation.entity';
 import { CreateOrdersTable1793709965597 } from '../src/database/migrations/1793709965597-CreateOrdersTable';
+import { AddOrderPaymentReservations1797270000000 } from '../src/database/migrations/1797270000000-AddOrderPaymentReservations';
 import { randomUUID } from 'crypto';
 import { UserRole } from '../src/auth/enums/user-role.enum';
 
@@ -53,8 +55,11 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
       username: user,
       password,
       database: testDbName,
-      entities: [Order],
-      migrations: [CreateOrdersTable1793709965597],
+      entities: [Order, OrderPaymentReservation],
+      migrations: [
+        CreateOrdersTable1793709965597,
+        AddOrderPaymentReservations1797270000000,
+      ],
       synchronize: false,
     });
     await ds.initialize();
@@ -64,6 +69,7 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
     // Geçici test veritabanının kullanılmasını sağla
     process.env.DB_DATABASE = testDbName;
     process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret-test-only';
+    process.env.INTERNAL_SERVICE_KEY = 'pg-integration-internal-key-test-only';
 
     // Environment hazırlandıktan sonra AppModule yüklenir
     const { AppModule } = await import('../src/app.module.js');
@@ -429,5 +435,97 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
       id: orderId,
     });
     expect(persisted.status).toBe(OrderStatus.CANCELLED);
+  });
+
+  it('Test 6: dahili rezervasyon, iptal koruması, mark-paid, release-payment ve fencing gerçek PostgreSQL üzerinde çalışmalı', async () => {
+    const internalKey = process.env.INTERNAL_SERVICE_KEY!;
+    const ownerId = '40000000-0000-4000-8000-000000000001';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    // Önce confirmed yap
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    const paymentId1 = randomUUID();
+    const paymentId2 = randomUUID();
+
+    // Geçersiz/eksik X-Service-Key -> 401
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(401);
+
+    // Rezervasyon al (200) ve idempotent tekrar (200)
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(200);
+
+    // Rezerve edilmiş sipariş iptal edilememeli (409)
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+
+    // Farklı paymentId ile rezervasyon reddedilmeli (409)
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId2, userId: ownerId })
+      .expect(409);
+
+    // Release ve idempotent release (200), ardından gecikmiş reserve (409)
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/release-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/release-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(409);
+
+    // Yeni paymentId2 ile rezerve et ve mark-paid (200) + idempotent mark-paid (200)
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId2, userId: ownerId })
+      .expect(200);
+
+    const paidRes = await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/mark-paid`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId2, userId: ownerId })
+      .expect(200);
+    expect(paidRes.body.status).toBe(OrderStatus.PAID);
+
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/mark-paid`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId2, userId: ownerId })
+      .expect(200);
+
+    // Paid sipariş iptal edilememeli (409)
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
   });
 });

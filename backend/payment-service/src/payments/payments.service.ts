@@ -28,6 +28,7 @@ import {
     PaymentProcessResult,
 } from './dto/process-payment.dto';
 import { MetricsService } from '../metrics/metrics.service';
+import { PaymentCoordinationService } from './payment-coordination.service';
 
 @Injectable()
 export class PaymentsService {
@@ -41,6 +42,7 @@ export class PaymentsService {
         private readonly configService: ConfigService,
         private readonly dataSource: DataSource,
         private readonly metricsService: MetricsService,
+        private readonly paymentCoordinationService: PaymentCoordinationService,
     ) { }
     async create(
         dto: CreatePaymentDto,
@@ -271,91 +273,15 @@ export class PaymentsService {
         userId: string,
         dto: ProcessPaymentDto,
     ): Promise<Payment> {
-        const status =
-            dto.result === PaymentProcessResult.SUCCESS
-                ? PaymentStatus.SUCCESS
-                : PaymentStatus.FAILED;
-
-        const failureReason =
-            status === PaymentStatus.FAILED
-                ? dto.failureReason!
-                : null;
-
-        const processedPayment = await this.dataSource.transaction(
-            async (manager) => {
-                // 1. Ödemeyi yalnızca pending durumundaysa güncelle
-                const result = await manager
-                    .createQueryBuilder()
-                    .update(Payment)
-                    .set({
-                        status,
-                        failureReason,
-                    })
-                    .where('id = :paymentId', { paymentId })
-                    .andWhere('user_id = :userId', { userId })
-                    .andWhere('status = :pending', {
-                        pending: PaymentStatus.PENDING,
-                    })
-                    .execute();
-
-                if (result.affected !== 1) {
-                    const existingPayment = await manager.findOne(Payment, {
-                        where: {
-                            id: paymentId,
-                            userId,
-                        },
-                    });
-
-                    if (!existingPayment) {
-                        throw new NotFoundException('Ödeme bulunamadı');
-                    }
-
-                    throw new ConflictException(
-                        'Yalnızca bekleyen ödemeler işlenebilir',
-                    );
-                }
-
-                // 2. Güncellenmiş ödemeyi getir
-                const updatedPayment = await manager.findOne(Payment, {
-                    where: {
-                        id: paymentId,
-                        userId,
-                    },
-                });
-
-                if (!updatedPayment) {
-                    throw new NotFoundException('Ödeme bulunamadı');
-                }
-
-                // 3. Ödeme başarısızsa Outbox kaydı oluştur
-                if (updatedPayment.status === PaymentStatus.FAILED) {
-                    const outboxEvent = manager.create(OutboxEvent, {
-                        eventType: 'payment.failed',
-                        aggregateId: updatedPayment.id,
-                        payload: {
-                            title: 'Ödeme işlemi başarısız',
-                            description:
-                                `Payment ID: ${updatedPayment.id}. ` +
-                                `Hata: ${updatedPayment.failureReason ?? 'Bilinmeyen hata'}`,
-                            sourceService: 'payment-service',
-                            severity: 'high',
-                            errorCode: 'PAYMENT_FAILED',
-                        },
-                        status: OutboxStatus.PENDING,
-                        attempts: 0,
-                        nextAttemptAt: new Date(),
-                        sentAt: null,
-                    });
-
-                    await manager.save(OutboxEvent, outboxEvent);
-                }
-
-                // Transaction başarıyla tamamlanınca commit edilir
-                return updatedPayment;
-            });
+        const processedPayment =
+            await this.paymentCoordinationService.processCoordinated(
+                paymentId,
+                userId,
+                dto,
+            );
 
         this.metricsService.incrementPaymentsProcessed(
-            status === PaymentStatus.SUCCESS
+            processedPayment.status === PaymentStatus.SUCCESS
                 ? 'success'
                 : 'failed',
         );
@@ -365,5 +291,30 @@ export class PaymentsService {
         }
 
         return processedPayment;
+    }
+
+    async findAll(userId: string): Promise<Payment[]> {
+        return this.paymentRepository.find({
+            where: { userId },
+            order: {
+                createdAt: 'DESC',
+                id: 'DESC',
+            },
+        });
+    }
+
+    async findOne(id: string, userId: string): Promise<Payment> {
+        const payment = await this.paymentRepository.findOne({
+            where: {
+                id,
+                userId,
+            },
+        });
+
+        if (!payment) {
+            throw new NotFoundException('Ödeme bulunamadı');
+        }
+
+        return payment;
     }
 }

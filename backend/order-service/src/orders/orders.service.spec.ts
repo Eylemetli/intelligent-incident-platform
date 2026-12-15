@@ -2,6 +2,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { DataSource } from 'typeorm';
 import { OrdersService } from './orders.service';
 import { Order, OrderStatus } from './entities/order.entity';
 
@@ -42,6 +43,10 @@ describe('OrdersService', () => {
             ...overrides,
         }) as Order;
 
+    const mockDataSource = {
+        transaction: jest.fn(),
+    };
+
     beforeEach(async () => {
         jest.resetAllMocks();
         repository.create.mockImplementation((entity) => entity);
@@ -59,6 +64,10 @@ describe('OrdersService', () => {
                     {
                         provide: getRepositoryToken(Order),
                         useValue: repository,
+                    },
+                    {
+                        provide: DataSource,
+                        useValue: mockDataSource,
                     },
                 ],
             }).compile();
@@ -188,7 +197,7 @@ describe('OrdersService', () => {
 
             expect(result.status).toBe(OrderStatus.CANCELLED);
             expect(queryBuilder.where).toHaveBeenCalledWith(
-                'id = :id AND userId = :userId AND status IN (:...allowedStatuses)',
+                'id = :id AND userId = :userId AND status IN (:...allowedStatuses) AND paymentReservationId IS NULL',
                 {
                     id: orderId,
                     userId,

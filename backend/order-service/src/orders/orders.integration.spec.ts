@@ -10,6 +10,7 @@ import { DataSource } from 'typeorm';
 import { UserRole } from '../auth/enums/user-role.enum';
 
 import { Order, OrderStatus } from './entities/order.entity';
+import { OrderPaymentReservation } from './entities/order-payment-reservation.entity';
 
 describe('Order Service HTTP Integration', () => {
   let app: INestApplication;
@@ -100,6 +101,7 @@ describe('Order Service HTTP Integration', () => {
       DB_PASSWORD: 'test',
       DB_DATABASE: 'test_order_db',
       JWT_SECRET: 'integration-test-jwt-secret-key-order',
+      INTERNAL_SERVICE_KEY: 'test-internal-service-key-1234',
     });
 
     const { AppModule } = await import('../app.module.js');
@@ -126,6 +128,8 @@ describe('Order Service HTTP Integration', () => {
       .useValue({ isInitialized: true, destroy: jest.fn() })
       .overrideProvider(getRepositoryToken(Order))
       .useValue(mockOrderRepository)
+      .overrideProvider(getRepositoryToken(OrderPaymentReservation))
+      .useValue({})
       .overrideProvider(TypeOrmHealthIndicator)
       .useValue({
         pingCheck: jest.fn().mockResolvedValue({ database: { status: 'up' } }),

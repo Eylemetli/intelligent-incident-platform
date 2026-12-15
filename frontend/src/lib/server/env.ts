@@ -1,5 +1,6 @@
 const DEFAULT_AUTH_SERVICE_URL = "http://localhost:3001"
 const DEFAULT_ORDER_SERVICE_URL = "http://localhost:3002"
+const DEFAULT_PAYMENT_SERVICE_URL = "http://localhost:3003"
 const DEFAULT_APP_ORIGIN = "http://localhost:3000"
 
 export function getAuthServiceUrl(): string {
@@ -16,6 +17,16 @@ export function getOrderServiceUrl(): string {
   const parsed = new URL(raw)
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("ORDER_SERVICE_URL must use http or https protocol")
+  }
+  return parsed.origin
+}
+
+export function getPaymentServiceUrl(): string {
+  const raw =
+    process.env.PAYMENT_SERVICE_URL?.trim() || DEFAULT_PAYMENT_SERVICE_URL
+  const parsed = new URL(raw)
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("PAYMENT_SERVICE_URL must use http or https protocol")
   }
   return parsed.origin
 }

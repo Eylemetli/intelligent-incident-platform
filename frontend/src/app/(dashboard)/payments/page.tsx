@@ -1,7 +1,7 @@
-﻿import type { Metadata } from "next"
+import type { Metadata } from "next"
 
 import { AuthServiceUnavailable } from "@/components/shared/auth-service-unavailable"
-import { PreparationPage } from "@/components/shared/preparation-page"
+import { PaymentsTable } from "@/features/payments/components/payments-table"
 import { requireAuthenticatedSession } from "@/lib/server/session"
 import { getNavItem } from "@/types/navigation"
 
@@ -17,5 +17,10 @@ export default async function PaymentsPage() {
     return <AuthServiceUnavailable message={session.message} />
   }
 
-  return <PreparationPage description={page.pendingDescription} />
+  return (
+    <PaymentsTable
+      userId={session.user.id}
+      userRole={session.user.role}
+    />
+  )
 }

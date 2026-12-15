@@ -1,5 +1,6 @@
 import { HttpService } from '@nestjs/axios';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { SchedulerRegistry } from '@nestjs/schedule';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -117,6 +118,11 @@ describe('Payment Service HTTP & Outbox Integration', () => {
   };
 
   const mockPaymentRepository = {
+    find: jest.fn(async ({ where }: { where: { userId: string } }) =>
+      Array.from(paymentsStore.values())
+        .filter((p) => p.userId === where.userId)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
+    ),
     findOne: jest.fn(
       async ({ where }: { where: { orderId?: string; id?: string; userId?: string } }) => {
         for (const p of paymentsStore.values()) {
@@ -137,6 +143,36 @@ describe('Payment Service HTTP & Outbox Integration', () => {
     save: jest.fn(async (payment: Payment) => {
       paymentsStore.set(payment.id, { ...payment, updatedAt: new Date() });
       return paymentsStore.get(payment.id);
+    }),
+    createQueryBuilder: jest.fn(() => {
+      let setValues: Record<string, unknown> = {};
+      const params: Record<string, unknown> = {};
+      const qb: Record<string, jest.Mock> = {
+        update: jest.fn().mockReturnThis(),
+        set: jest.fn((v: Record<string, unknown>) => {
+          setValues = v;
+          return qb;
+        }),
+        where: jest.fn((_sql: string, p: Record<string, unknown>) => {
+          Object.assign(params, p);
+          return qb;
+        }),
+        andWhere: jest.fn((_sql: string, p: Record<string, unknown>) => {
+          Object.assign(params, p);
+          return qb;
+        }),
+        returning: jest.fn().mockReturnThis(),
+        execute: jest.fn(async () => {
+          const p = paymentsStore.get(params.paymentId as string);
+          if (!p || p.userId !== params.userId || p.status !== PaymentStatus.PENDING) {
+            return { affected: 0, raw: [] };
+          }
+          const updated = { ...p, ...setValues, updatedAt: new Date() } as Payment;
+          paymentsStore.set(p.id, updated);
+          return { affected: 1, raw: [updated] };
+        }),
+      };
+      return qb;
     }),
   };
 
@@ -332,6 +368,7 @@ describe('Payment Service HTTP & Outbox Integration', () => {
       }),
     );
     await app.init();
+    app.get(SchedulerRegistry).getCronJobs().forEach((job) => job.stop());
 
     jwtService = moduleFixture.get<JwtService>(JwtService);
     outboxWorker = moduleFixture.get<OutboxWorker>(OutboxWorker);
@@ -341,6 +378,21 @@ describe('Payment Service HTTP & Outbox Integration', () => {
     paymentsStore.clear();
     outboxStore.clear();
     jest.clearAllMocks();
+    mockHttpService.post.mockImplementation((url: string, body?: { paymentId?: string; userId?: string }) => {
+      if (url.includes('/reserve-payment')) {
+        const match = url.match(/\/internal\/orders\/([^/]+)\/reserve-payment/);
+        return of({
+          data: {
+            id: match?.[1] ?? '',
+            userId: body?.userId ?? '',
+            status: 'confirmed',
+            paymentReservationId: body?.paymentId ?? '',
+          },
+          status: 200,
+        });
+      }
+      return of({ data: { id: 'incident-1' }, status: 201 });
+    });
   });
 
   afterAll(async () => {
@@ -432,9 +484,11 @@ describe('Payment Service HTTP & Outbox Integration', () => {
       .expect(200);
 
     expect(processRes.body.status).toBe(PaymentStatus.FAILED);
-    expect(outboxStore.size).toBe(1);
+    expect(outboxStore.size).toBe(2);
 
-    const [outboxEvent] = Array.from(outboxStore.values());
+    const outboxEvent = Array.from(outboxStore.values()).find(
+      (e) => e.eventType === 'payment.failed',
+    )!;
     expect(outboxEvent.status).toBe(OutboxStatus.PENDING);
     expect(outboxEvent.aggregateId).toBe(paymentId);
 
@@ -535,8 +589,10 @@ describe('Payment Service HTTP & Outbox Integration', () => {
     expect(paymentsStore.get(paymentId)?.status)
       .toBe(PaymentStatus.SUCCESS);
 
-    // Başarılı ödeme incident oluşturmayı gerektirmez.
-    expect(outboxStore.size).toBe(0);
+    // Başarılı ödeme için payment.succeeded outbox kaydı oluşmalı.
+    expect(outboxStore.size).toBe(1);
+    const [succeededEvent] = Array.from(outboxStore.values());
+    expect(succeededEvent.eventType).toBe('payment.succeeded');
   });
 
   it.each(Object.values(UserRole))(
@@ -828,5 +884,83 @@ describe('Payment Service HTTP & Outbox Integration', () => {
     expect(paymentsStore.size).toBe(0);
     expect(outboxStore.size).toBe(0);
     expect(mockHttpService.post).not.toHaveBeenCalled();
+  });
+
+  it('GET /payments ve GET /payments/:id sahiplik, UUID ve kimlik doğrulama kurallarını uygulamalı', async () => {
+    const ownerId = '33333333-3333-4333-8333-333333333333';
+    const otherId = '44444444-4444-4444-8444-444444444444';
+    const orderId = '55555555-5555-4555-8555-555555555555';
+
+    const ownerToken = await jwtService.signAsync(
+      {
+        sub: ownerId,
+        email: 'owner@example.com',
+        role: UserRole.DEVELOPER,
+      },
+      { expiresIn: 900 },
+    );
+    const otherToken = await jwtService.signAsync(
+      {
+        sub: otherId,
+        email: 'other@example.com',
+        role: UserRole.ADMIN,
+      },
+      { expiresIn: 900 },
+    );
+
+    mockHttpService.get.mockReturnValue(
+      of({
+        data: {
+          id: orderId,
+          userId: ownerId,
+          totalAmount: '250.00',
+          currency: 'TRY',
+          status: 'confirmed',
+        },
+        status: 200,
+      }),
+    );
+
+    const created = await request(app.getHttpServer())
+      .post('/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ orderId, amount: 250, currency: 'TRY' })
+      .expect(201);
+
+    const paymentId = created.body.id as string;
+
+    // Sahip listeleyebilir ve detayı görebilir
+    const listRes = await request(app.getHttpServer())
+      .get('/payments')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(listRes.body).toHaveLength(1);
+    expect(listRes.body[0].id).toBe(paymentId);
+
+    const detailRes = await request(app.getHttpServer())
+      .get(`/payments/${paymentId}`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(200);
+    expect(detailRes.body.id).toBe(paymentId);
+
+    // Başka kullanıcı (admin dahil) göremez
+    const otherList = await request(app.getHttpServer())
+      .get('/payments')
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(200);
+    expect(otherList.body).toEqual([]);
+
+    await request(app.getHttpServer())
+      .get(`/payments/${paymentId}`)
+      .set('Authorization', `Bearer ${otherToken}`)
+      .expect(404);
+
+    // Geçersiz UUID 400, oturumsuz 401
+    await request(app.getHttpServer())
+      .get('/payments/not-a-uuid')
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .expect(400);
+
+    await request(app.getHttpServer()).get('/payments').expect(401);
   });
 });

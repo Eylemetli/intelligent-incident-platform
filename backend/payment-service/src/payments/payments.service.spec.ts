@@ -21,6 +21,7 @@ import { Payment, PaymentStatus } from './entities/payment.entity';
 
 import { DataSource, QueryFailedError, getMetadataArgsStorage } from 'typeorm';
 import { MetricsService } from '../metrics/metrics.service';
+import { PaymentCoordinationService } from './payment-coordination.service';
 import {
   OutboxEvent,
   OutboxStatus,
@@ -68,6 +69,7 @@ describe('PaymentsService', () => {
   const repository = {
     create: jest.fn(),
     save: jest.fn(),
+    find: jest.fn(),
     findOne: jest.fn(),
     createQueryBuilder: jest.fn(() => queryBuilder),
   };
@@ -105,6 +107,10 @@ describe('PaymentsService', () => {
     incrementPaymentsCreated: jest.fn(),
     incrementPaymentsProcessed: jest.fn(),
     incrementOutboxEventsCreated: jest.fn(),
+  };
+
+  const paymentCoordinationService = {
+    processCoordinated: jest.fn(),
   };
 
 
@@ -150,6 +156,10 @@ describe('PaymentsService', () => {
         {
           provide: DataSource,
           useValue: dataSource,
+        },
+        {
+          provide: PaymentCoordinationService,
+          useValue: paymentCoordinationService,
         },
         {
           provide: IncidentClientService,
@@ -656,245 +666,77 @@ describe('PaymentsService', () => {
   describe('process', () => {
     const paymentId = '814a46a4-fc51-4edb-ad2a-234712bb6f02';
 
-    it('bekleyen ödemeyi başarılı sonuçlandırmalı', async () => {
+    it('bekleyen ödemeyi PaymentCoordinationService üzerinden işlemeli (success)', async () => {
       const updatedPayment = {
         ...payment,
         id: paymentId,
         status: PaymentStatus.SUCCESS,
         failureReason: null,
       };
+      paymentCoordinationService.processCoordinated.mockResolvedValue(
+        updatedPayment,
+      );
 
-      queryBuilder.execute.mockResolvedValue({ affected: 1 });
-      manager.findOne.mockResolvedValue(updatedPayment);
+      const processDto = { result: PaymentProcessResult.SUCCESS };
+      const result = await service.process(paymentId, userId, processDto);
 
-      const result = await service.process(paymentId, userId, {
-        result: PaymentProcessResult.SUCCESS,
-      });
-
-      expect(result.status).toBe(PaymentStatus.SUCCESS);
-      expect(queryBuilder.execute).toHaveBeenCalled();
-      expect(manager.findOne).toHaveBeenCalled();
-      // Başarılı ödeme sayacı bir kez artırılmalı.
+      expect(result).toEqual(updatedPayment);
       expect(
-        metricsService.incrementPaymentsProcessed,
-      ).toHaveBeenCalledTimes(1);
-
-      expect(
-        metricsService.incrementPaymentsProcessed,
-      ).toHaveBeenCalledWith('success');
-
-      // Başarılı ödeme için Outbox event sayacı artmamalı.
-      expect(
-        metricsService.incrementOutboxEventsCreated,
-      ).not.toHaveBeenCalled();
+        paymentCoordinationService.processCoordinated,
+      ).toHaveBeenCalledWith(paymentId, userId, processDto);
+      expect(metricsService.incrementPaymentsProcessed).toHaveBeenCalledWith(
+        'success',
+      );
     });
 
-    it('bekleyen ödemeyi başarısız sonuçlandırmalı ve outbox oluşturmalı', async () => {
-      // Bekleyen ödemenin güncellenmesini simüle et.
-      queryBuilder.execute.mockResolvedValue({ affected: 1 });
-
+    it('bekleyen ödemeyi PaymentCoordinationService üzerinden işlemeli (failed)', async () => {
       const failedPayment = {
         ...payment,
         id: paymentId,
         status: PaymentStatus.FAILED,
         failureReason: 'Test ödeme hatası',
       };
-
-      manager.findOne.mockResolvedValue(failedPayment);
-
-      // Oluşturulan Outbox nesnesini döndür.
-      manager.create.mockImplementation(
-        (_entity, data) => data,
+      paymentCoordinationService.processCoordinated.mockResolvedValue(
+        failedPayment,
       );
 
-      manager.save.mockResolvedValue({});
-
-      const before = Date.now();
-      const result = await service.process(paymentId, userId, {
+      const processDto = {
         result: PaymentProcessResult.FAILED,
         failureReason: 'Test ödeme hatası',
-      });
-      const after = Date.now();
-
-      expect(result.status).toBe(PaymentStatus.FAILED);
-
-      // Outbox event oluşturulduğunu doğrula.
-      expect(manager.create).toHaveBeenCalledWith(
-        OutboxEvent,
-        expect.objectContaining({
-          eventType: 'payment.failed',
-          aggregateId: paymentId,
-          status: OutboxStatus.PENDING,
-          attempts: 0,
-          nextAttemptAt: expect.any(Date),
-          sentAt: null,
-        }),
-      );
-
-      const createdOutbox = manager.create.mock.calls[0][1] as {
-        nextAttemptAt: Date;
       };
-      expect(createdOutbox.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(
-        before,
-      );
-      expect(createdOutbox.nextAttemptAt.getTime()).toBeLessThanOrEqual(
-        after,
-      );
+      const result = await service.process(paymentId, userId, processDto);
 
-      // Outbox event kaydedilmiş olmalı.
-      expect(manager.save).toHaveBeenCalledWith(
-        OutboxEvent,
-        expect.objectContaining({
-          eventType: 'payment.failed',
-          aggregateId: paymentId,
-        }),
-      );
-
-      // Başarısız ödeme metriği artırılmalı.
+      expect(result).toEqual(failedPayment);
       expect(
-        metricsService.incrementPaymentsProcessed,
-      ).toHaveBeenCalledTimes(1);
-
-      expect(
-        metricsService.incrementPaymentsProcessed,
-      ).toHaveBeenCalledWith('failed');
-
-      // Outbox oluşturma metriği artırılmalı.
-      expect(
-        metricsService.incrementOutboxEventsCreated,
-      ).toHaveBeenCalledTimes(1);
+        paymentCoordinationService.processCoordinated,
+      ).toHaveBeenCalledWith(paymentId, userId, processDto);
+      expect(metricsService.incrementPaymentsProcessed).toHaveBeenCalledWith(
+        'failed',
+      );
     });
 
-    it('zaten sonuçlandırılmış ödemeyi tekrar işlememeli', async () => {
-      queryBuilder.execute.mockResolvedValue({ affected: 0 });
-
-      manager.findOne.mockResolvedValue({
-        ...payment,
-        id: paymentId,
-        status: PaymentStatus.SUCCESS,
-      });
+    it('PaymentCoordinationService hatalarını olduğu gibi fırlatmalı', async () => {
+      const conflictError = new ConflictException('Ödeme zaten işlenmiş');
+      paymentCoordinationService.processCoordinated.mockRejectedValueOnce(
+        conflictError,
+      );
 
       await expect(
         service.process(paymentId, userId, {
           result: PaymentProcessResult.FAILED,
-          failureReason: 'Test hatası',
+          failureReason: 'Test ödeme hatası',
         }),
-      ).rejects.toThrow(ConflictException);
-
-      // Ödeme tekrar işlenmediği için sayaç artmamalı.
-      expect(
-        metricsService.incrementPaymentsProcessed,
-      ).not.toHaveBeenCalled();
-
-      // Outbox event oluşturulmadığı için sayaç artmamalı.
-      expect(
-        metricsService.incrementOutboxEventsCreated,
-      ).not.toHaveBeenCalled();
-    });
-
-    it.each([
-      PaymentProcessResult.SUCCESS,
-      PaymentProcessResult.FAILED,
-    ])(
-      'başka kullanıcıya ait ödemeyi %s olarak işlememeli',
-      async (result) => {
-        queryBuilder.execute.mockResolvedValue({ affected: 0 });
-        manager.findOne.mockResolvedValue(null);
-
-        await expect(
-          service.process(paymentId, userId, {
-            result,
-            failureReason: 'Yetkisiz işlem testi',
-          }),
-        ).rejects.toThrow(NotFoundException);
-
-        // UPDATE sorgusunda kaynak sahipliği zorunlu olmalı.
-        expect(queryBuilder.where).toHaveBeenCalledWith(
-          'id = :paymentId',
-          { paymentId },
-        );
-
-        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
-          'user_id = :userId',
-          { userId },
-        );
-
-        expect(queryBuilder.andWhere).toHaveBeenCalledWith(
-          'status = :pending',
-          { pending: PaymentStatus.PENDING },
-        );
-
-        // İkinci sorguda da sahiplik kontrolü yapılmalı.
-        expect(manager.findOne).toHaveBeenCalledWith(
-          Payment,
-          {
-            where: {
-              id: paymentId,
-              userId,
-            },
-          },
-        );
-
-        // Yetkisiz işlem outbox veya incident oluşturmamalı.
-        expect(manager.create).not.toHaveBeenCalled();
-        expect(manager.save).not.toHaveBeenCalled();
-
-        expect(
-          incidentClientService.createIncident,
-        ).not.toHaveBeenCalled();
-
-        expect(
-          metricsService.incrementPaymentsProcessed,
-        ).not.toHaveBeenCalled();
-
-        expect(
-          metricsService.incrementOutboxEventsCreated,
-        ).not.toHaveBeenCalled();
-      },
-    );
-
-    it('güncelleme sonrası ödeme kaydı okunamazsa NotFoundException fırlatmalı', async () => {
-      queryBuilder.execute.mockResolvedValue({ affected: 1 });
-      manager.findOne.mockResolvedValue(null);
-
-      await expect(
-        service.process(paymentId, userId, {
-          result: PaymentProcessResult.SUCCESS,
-        }),
-      ).rejects.toThrow(NotFoundException);
-    });
-
-    it('outbox kaydı başarısız olursa transaction rollback edilmeli ve metrikler artmamalı', async () => {
-      queryBuilder.execute.mockResolvedValue({ affected: 1 });
-      manager.findOne.mockResolvedValue({
-        ...payment,
-        id: paymentId,
-        status: PaymentStatus.FAILED,
-        failureReason: 'Kart reddedildi',
-      });
-      const outboxSaveError = new Error('Outbox insert failed');
-      manager.save.mockRejectedValueOnce(outboxSaveError);
-
-      await expect(
-        service.process(paymentId, userId, {
-          result: PaymentProcessResult.FAILED,
-          failureReason: 'Kart reddedildi',
-        }),
-      ).rejects.toBe(outboxSaveError);
+      ).rejects.toBe(conflictError);
 
       expect(
         metricsService.incrementPaymentsProcessed,
-      ).not.toHaveBeenCalled();
-      expect(
-        metricsService.incrementOutboxEventsCreated,
       ).not.toHaveBeenCalled();
     });
   });
-  it('should not increment metrics when transaction fails', async () => {
-    // Transaction hatasını simüle et.
+  it('should not increment metrics when processCoordinated fails', async () => {
     const error = new Error('Transaction failed');
 
-    dataSource.transaction.mockRejectedValueOnce(error);
+    paymentCoordinationService.processCoordinated.mockRejectedValueOnce(error);
 
     await expect(
       service.process('payment-id', 'user-id', {
@@ -903,7 +745,6 @@ describe('PaymentsService', () => {
       }),
     ).rejects.toBe(error);
 
-    // Transaction başarısızsa metrikler artırılmamalı.
     expect(
       metricsService.incrementPaymentsProcessed,
     ).not.toHaveBeenCalled();
@@ -935,5 +776,53 @@ describe('PaymentsService', () => {
         type: 'timestamptz',
       }),
     );
+  });
+
+  describe('findAll', () => {
+    it('kullanıcıya ait ödemeleri createdAt DESC ve id DESC sırasıyla döndürmeli', async () => {
+      const payments = [
+        { id: 'p2', userId, amount: '200.00', currency: 'TRY' },
+        { id: 'p1', userId, amount: '100.00', currency: 'TRY' },
+      ];
+      repository.find.mockResolvedValue(payments);
+
+      const result = await service.findAll(userId);
+
+      expect(repository.find).toHaveBeenCalledWith({
+        where: { userId },
+        order: { createdAt: 'DESC', id: 'DESC' },
+      });
+      expect(result).toEqual(payments);
+    });
+
+    it('kullanıcının ödemesi yoksa boş dizi döndürmeli', async () => {
+      repository.find.mockResolvedValue([]);
+
+      const result = await service.findAll(userId);
+
+      expect(result).toEqual([]);
+    });
+  });
+
+  describe('findOne', () => {
+    it('kullanıcıya ait ödeme detayını döndürmeli', async () => {
+      const payment = { id: 'p1', userId, amount: '100.00', currency: 'TRY' };
+      repository.findOne.mockResolvedValue(payment);
+
+      const result = await service.findOne('p1', userId);
+
+      expect(repository.findOne).toHaveBeenCalledWith({
+        where: { id: 'p1', userId },
+      });
+      expect(result).toEqual(payment);
+    });
+
+    it('bulunamayan veya başka kullanıcıya ait ödeme için 404 fırlatmalı', async () => {
+      repository.findOne.mockResolvedValue(null);
+
+      await expect(service.findOne('p1', userId)).rejects.toThrow(
+        NotFoundException,
+      );
+    });
   });
 });

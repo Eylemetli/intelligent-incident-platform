@@ -22,6 +22,8 @@ describe('PaymentsController', () => {
   const mockPaymentsService = {
     create: jest.fn(),
     process: jest.fn(),
+    findAll: jest.fn(),
+    findOne: jest.fn(),
   };
 
   const userId = '550e8400-e29b-41d4-a716-446655440000';
@@ -184,5 +186,25 @@ describe('PaymentsController', () => {
       });
       expect(await validate(validFailed)).toHaveLength(0);
     });
+  });
+
+  it('findAll isteğini authenticated userId ile PaymentsService.findAll metoduna iletmeli', async () => {
+    const payments = [{ id: paymentId, userId }];
+    mockPaymentsService.findAll = jest.fn().mockResolvedValue(payments);
+
+    const result = await controller.findAll(makeRequest('developer'));
+
+    expect(mockPaymentsService.findAll).toHaveBeenCalledWith(userId);
+    expect(result).toEqual(payments);
+  });
+
+  it('findOne isteğini id ve authenticated userId ile PaymentsService.findOne metoduna iletmeli', async () => {
+    const payment = { id: paymentId, userId };
+    mockPaymentsService.findOne = jest.fn().mockResolvedValue(payment);
+
+    const result = await controller.findOne(paymentId, makeRequest('admin'));
+
+    expect(mockPaymentsService.findOne).toHaveBeenCalledWith(paymentId, userId);
+    expect(result).toEqual(payment);
   });
 });

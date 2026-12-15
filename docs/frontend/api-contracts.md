@@ -288,3 +288,11 @@ Kullanıcıya açık `GET /notifications` yoktur. Otomasyon çalışması veya s
 
 - `GET /payments` → `PaymentsController.findAll` / `PaymentsService.findAll(userId)` (`JwtAuthGuard`, tüm roller, `where: { userId }`, `order: { createdAt: 'DESC', id: 'DESC' }`, `200 Payment[]`).
 - `GET /payments/:id` → `PaymentsController.findOne` / `PaymentsService.findOne(id, userId)` (`JwtAuthGuard`, `ParseUUIDPipe`, `where: { id, userId }`, `200 Payment` / `400` / `401` / `404`).
+
+
+## Payment BFF Endpoints
+
+- `GET /api/payments` → `GET /payments`
+- `POST /api/payments` → `POST /payments` (body: `{ orderId, amount, currency? }`, same-origin + JSON content-type)
+- `GET /api/payments/[id]` → `GET /payments/:id` (UUID param validation)
+- `PATCH /api/payments/[id]/process` → `PATCH /payments/:id/process` (body: `{ result: "success" } | { result: "failed", failureReason }`, same-origin + JSON content-type)

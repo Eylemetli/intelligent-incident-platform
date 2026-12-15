@@ -1,7 +1,10 @@
 
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { HttpService } from '@nestjs/axios';
+import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
+import { firstValueFrom } from 'rxjs';
 import { DataSource, Repository } from 'typeorm';
 import { randomUUID } from 'crypto';
 import { MetricsService } from '../metrics/metrics.service';
@@ -34,7 +37,57 @@ export class OutboxWorker {
         private readonly incidentClient: IncidentClientService,
         private readonly dataSource: DataSource,
         private readonly metricsService: MetricsService,
+        @Optional() private readonly httpService?: HttpService,
+        @Optional() private readonly configService?: ConfigService,
     ) { }
+    private async deliverOrderEvent(
+        event: OutboxEvent,
+        action: 'mark-paid' | 'release-payment',
+        expectedStatus?: string,
+    ): Promise<void> {
+        if (!this.httpService || !this.configService) {
+            throw new Error('Order Service HTTP client is not configured');
+        }
+
+        const payload = event.payload as {
+            paymentId?: string;
+            orderId?: string;
+            userId?: string;
+        };
+
+        if (!payload?.orderId || !payload?.paymentId || !payload?.userId) {
+            throw new Error('Invalid order outbox event payload');
+        }
+
+        const baseUrl = this.configService.getOrThrow<string>('ORDER_SERVICE_URL');
+        const internalKey =
+            this.configService.getOrThrow<string>('INTERNAL_SERVICE_KEY');
+
+        const response = await firstValueFrom(
+            this.httpService.post<{ id?: string; status?: string }>(
+                `${baseUrl}/internal/orders/${payload.orderId}/${action}`,
+                {
+                    paymentId: payload.paymentId,
+                    userId: payload.userId,
+                },
+                {
+                    headers: {
+                        'X-Service-Key': internalKey,
+                    },
+                    timeout: 5000,
+                },
+            ),
+        );
+
+        if (
+            !response.data ||
+            response.data.id !== payload.orderId ||
+            (expectedStatus && response.data.status !== expectedStatus)
+        ) {
+            throw new Error('Malformed Order Service outbox response');
+        }
+    }
+
     //Bu metot yalnızca ilgili worker'ın sahip olduğu kaydın lease süresini yeniler.
     private async renewLease(eventId: string): Promise<boolean> {
         const result = await this.outboxRepository.update(
@@ -170,13 +223,19 @@ export class OutboxWorker {
                         continue;
                     }
 
-                    await this.incidentClient.createIncident({
-                        ...(event.payload as unknown as Omit<
-                            CreateIncidentPayload,
-                            'eventId'
-                        >),
-                        eventId: event.id,
-                    });
+                    if (event.eventType === 'payment.succeeded') {
+                        await this.deliverOrderEvent(event, 'mark-paid', 'paid');
+                    } else if (event.eventType === 'payment.reservation_release') {
+                        await this.deliverOrderEvent(event, 'release-payment');
+                    } else {
+                        await this.incidentClient.createIncident({
+                            ...(event.payload as unknown as Omit<
+                                CreateIncidentPayload,
+                                'eventId'
+                            >),
+                            eventId: event.id,
+                        });
+                    }
 
 
                     const updateResult = await this.outboxRepository.update(
