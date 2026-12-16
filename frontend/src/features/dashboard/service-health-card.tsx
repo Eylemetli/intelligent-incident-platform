@@ -1,18 +1,16 @@
 import { Card, CardContent } from "@/components/ui/card"
+import {
+  getHealthStatusLabel,
+} from "@/features/services/utils/format-health"
+import type {
+  ServiceHealthItem,
+  ServiceHealthStatus,
+} from "@/lib/services/schemas"
 import { cn } from "@/lib/utils"
 
-import type { ServiceHealthItem, ServiceHealthStatus } from "./types"
-
-const statusLabel: Record<ServiceHealthStatus, string> = {
-  operational: "Çalışıyor",
-  degraded: "Kısmen Çalışıyor",
-  unreachable: "Erişilemiyor",
-  unknown: "Bilinmiyor",
-}
-
 const statusClassName: Record<ServiceHealthStatus, string> = {
-  operational: "bg-success/15 text-success",
-  degraded: "bg-warning/15 text-warning",
+  healthy: "bg-success/15 text-success",
+  unhealthy: "bg-warning/15 text-warning",
   unreachable: "bg-critical/15 text-critical",
   unknown: "bg-muted text-muted-foreground",
 }
@@ -28,7 +26,7 @@ export function ServiceHealthCard({ service }: { service: ServiceHealthItem }) {
             statusClassName[service.status]
           )}
         >
-          {statusLabel[service.status]}
+          {getHealthStatusLabel(service.status)}
         </span>
       </CardContent>
     </Card>

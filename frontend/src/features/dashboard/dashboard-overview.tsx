@@ -1,9 +1,11 @@
 "use client"
 
 import { useMemo } from "react"
+import Link from "next/link"
 import {
   Activity,
   AlertCircle,
+  ArrowRight,
   CircleCheck,
   RefreshCw,
   ShieldAlert,
@@ -11,6 +13,7 @@ import {
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   buildIncidentTrendData,
   buildSeverityDistribution,
@@ -22,25 +25,28 @@ import { RecentIncidentsTable } from "@/features/dashboard/recent-incidents-tabl
 import { ServiceHealthCard } from "@/features/dashboard/service-health-card"
 import { SeverityDistributionChart } from "@/features/dashboard/severity-distribution-chart"
 import { SummaryCard } from "@/features/dashboard/summary-card"
-import type { ServiceHealthItem } from "@/features/dashboard/types"
 import { useIncidents } from "@/features/incidents/hooks/use-incidents"
 import { formatIncidentDate } from "@/features/incidents/utils/format-incident"
+import { useServiceHealth } from "@/features/services/hooks/use-service-health"
+import type { ServiceHealthItem } from "@/lib/services/schemas"
 
 interface DashboardOverviewProps {
   userId: string
 }
 
-const services: ServiceHealthItem[] = [
-  { id: "auth", name: "Kimlik Doğrulama Servisi", status: "unknown" },
-  { id: "order", name: "Sipariş Servisi", status: "unknown" },
-  { id: "payment", name: "Ödeme Servisi", status: "unknown" },
-  { id: "incident", name: "Olay Yönetimi Servisi", status: "unknown" },
+const fallbackServices: ServiceHealthItem[] = [
+  { id: "auth", name: "Kimlik Doğrulama Servisi", status: "unknown", responseTimeMs: null, checkedAt: "", databaseStatus: "unknown" },
+  { id: "order", name: "Sipariş Servisi", status: "unknown", responseTimeMs: null, checkedAt: "", databaseStatus: "unknown" },
+  { id: "payment", name: "Ödeme Servisi", status: "unknown", responseTimeMs: null, checkedAt: "", databaseStatus: "unknown" },
+  { id: "incident", name: "Olay Yönetimi Servisi", status: "unknown", responseTimeMs: null, checkedAt: "", databaseStatus: "unknown" },
 ]
 
 export function DashboardOverview({ userId }: DashboardOverviewProps) {
   const incidentsQuery = useIncidents(userId)
+  const healthQuery = useServiceHealth(userId)
   const incidents = incidentsQuery.data
   const hasData = incidents !== undefined
+  const services = healthQuery.data?.services ?? fallbackServices
 
   const metrics = useMemo(
     () => (incidents ? calculateDashboardMetrics(incidents) : null),
@@ -178,12 +184,28 @@ export function DashboardOverview({ userId }: DashboardOverviewProps) {
       </section>
 
       <section aria-label="Servis durumları" className="flex flex-col gap-3">
-        <h2 className="text-sm font-medium">Servis Durumları</h2>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          {services.map((service) => (
-            <ServiceHealthCard key={service.id} service={service} />
-          ))}
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-sm font-medium">Servis Durumları</h2>
+          <Button asChild variant="ghost" size="sm" className="gap-1 text-xs">
+            <Link href="/services">
+              Detaylar
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+          </Button>
         </div>
+        {healthQuery.isLoading ? (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <Skeleton key={idx} className="h-16 w-full" />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+            {services.map((service) => (
+              <ServiceHealthCard key={service.id} service={service} />
+            ))}
+          </div>
+        )}
       </section>
 
       <RecentIncidentsTable

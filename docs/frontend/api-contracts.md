@@ -304,3 +304,8 @@ Kullanıcıya açık `GET /notifications` yoktur. Otomasyon çalışması veya s
 - `POST /api/incidents` → `POST /incidents` (body: `{ title, description, sourceService, severity?, errorCode? }`, same-origin + JSON content-type)
 - `GET /api/incidents/[id]` → `GET /incidents/:id` (UUID param validation)
 - `PATCH /api/incidents/[id]/status` → `PATCH /incidents/:id/status` (body: `{ status: "open" | "investigating" | "resolved" }`, same-origin + JSON content-type)
+
+
+## Service Health BFF Endpoint
+
+- `GET /api/services/health` → concurrently checks `/health` on Auth, Order, Payment, and Incident services (3000ms timeout, `no-store`, authenticated session required).

@@ -299,3 +299,10 @@ Eylem düzeyi:
 - **Charts:** 7-day trend (`createdAt` vs `resolvedAt`, local calendar-day boundaries) and severity distribution (`low`, `medium`, `high`, `critical`) using Recharts.
 - **Recent Incidents:** Top 5 most recent incidents linking to `/incidents/[id]` and `/incidents`.
 - **Service Health:** Preserved as `unknown` (deferred to Step 61).
+
+
+## Step 61 — Service Health Monitoring Frontend Integration
+
+- **Health Aggregation BFF:** `GET /api/services/health` concurrently checks `AUTH_SERVICE_URL`, `ORDER_SERVICE_URL`, `PAYMENT_SERVICE_URL`, and `INCIDENT_SERVICE_URL` (`/health`) with a 3000ms timeout, no automatic retries, and no-store responses.
+- **Status Classification:** `healthy` (HTTP 200 + `status: "ok"`), `unhealthy` (reachable `status: "error"`), `unreachable` (network/timeout), `unknown` (unrecognized payload).
+- **Frontend:** `useServiceHealth(userId)` polls every 15 seconds while the tab is visible (`refetchIntervalInBackground: false`) and powers both `/services` and the Dashboard service health cards independently of incident data.
