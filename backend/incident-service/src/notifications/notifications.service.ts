@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import {
     DataSource,
@@ -366,5 +366,58 @@ export class NotificationsService {
             .execute();
 
         return result.affected === 1;
+    }
+
+    private toPublicNotification(delivery: NotificationDelivery) {
+        return {
+            id: delivery.id,
+            incidentId: delivery.incidentId,
+            incident: delivery.incident
+                ? {
+                    id: delivery.incident.id,
+                    title: delivery.incident.title,
+                    sourceService: delivery.incident.sourceService,
+                    severity: delivery.incident.severity,
+                    status: delivery.incident.status,
+                }
+                : null,
+            eventType: delivery.eventType,
+            channel: delivery.channel,
+            status: delivery.status,
+            attempts: delivery.attempts,
+            maxAttempts: this.MAX_ATTEMPTS,
+            lastError: delivery.lastError
+                ? delivery.lastError.slice(0, 300)
+                : null,
+            nextAttemptAt: delivery.nextAttemptAt ?? null,
+            sentAt: delivery.sentAt ?? null,
+            createdAt: delivery.createdAt,
+            updatedAt: delivery.updatedAt,
+        };
+    }
+
+    async findAllPublic() {
+        const deliveries = await this.notificationRepository
+            .createQueryBuilder('notification')
+            .leftJoinAndSelect('notification.incident', 'incident')
+            .orderBy('notification.createdAt', 'DESC')
+            .addOrderBy('notification.id', 'DESC')
+            .getMany();
+
+        return deliveries.map((d) => this.toPublicNotification(d));
+    }
+
+    async findOnePublic(id: string) {
+        const delivery = await this.notificationRepository
+            .createQueryBuilder('notification')
+            .leftJoinAndSelect('notification.incident', 'incident')
+            .where('notification.id = :id', { id })
+            .getOne();
+
+        if (!delivery) {
+            throw new NotFoundException('Bildirim kaydı bulunamadı');
+        }
+
+        return this.toPublicNotification(delivery);
     }
 }

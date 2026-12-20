@@ -306,3 +306,10 @@ Eylem düzeyi:
 - **Health Aggregation BFF:** `GET /api/services/health` concurrently checks `AUTH_SERVICE_URL`, `ORDER_SERVICE_URL`, `PAYMENT_SERVICE_URL`, and `INCIDENT_SERVICE_URL` (`/health`) with a 3000ms timeout, no automatic retries, and no-store responses.
 - **Status Classification:** `healthy` (HTTP 200 + `status: "ok"`), `unhealthy` (reachable `status: "error"`), `unreachable` (network/timeout), `unknown` (unrecognized payload).
 - **Frontend:** `useServiceHealth(userId)` polls every 15 seconds while the tab is visible (`refetchIntervalInBackground: false`) and powers both `/services` and the Dashboard service health cards independently of incident data.
+
+
+## Step 62 — Notification Management Frontend Integration
+
+- **Incident Service Read API:** Added `PublicNotificationsController` (`GET /notifications`, `GET /notifications/:id`) guarded by `JwtAuthGuard` + `RolesGuard` (`admin`, `manager`, `developer`), returning sanitized `NotificationDelivery` records with joined incident summary and no `lockedAt`/`lockedBy` fields.
+- **BFF Routes:** `GET /api/notifications`, `GET /api/notifications/[id]` (`INCIDENT_SERVICE_URL`).
+- **Frontend:** `/notifications` (`NotificationsOverview`) with 15s visible-tab polling, summary cards, channel/status/event filters, search, pagination, and read-only detail dialog linking to `/incidents/[id]`.

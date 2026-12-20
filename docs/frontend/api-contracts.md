@@ -309,3 +309,9 @@ Kullanıcıya açık `GET /notifications` yoktur. Otomasyon çalışması veya s
 ## Service Health BFF Endpoint
 
 - `GET /api/services/health` → concurrently checks `/health` on Auth, Order, Payment, and Incident services (3000ms timeout, `no-store`, authenticated session required).
+
+
+## Notification BFF Endpoints
+
+- `GET /api/notifications` → `GET /notifications` (authenticated, read-only, `no-store`)
+- `GET /api/notifications/[id]` → `GET /notifications/:id` (UUID validation, authenticated, read-only, `no-store`)
