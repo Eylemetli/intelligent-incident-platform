@@ -11,11 +11,12 @@ import {
 } from "@/lib/auth/permissions"
 
 describe("Phase 2.4 RBAC İzin Matrisi", () => {
-  it("admin ve manager tüm tanımlı izinlere sahip olmalıdır", () => {
-    for (const role of ["admin", "manager"] as const) {
-      for (const permission of Object.values(PERMISSIONS)) {
-        expect(hasPermission(role, permission)).toBe(true)
-      }
+  it("admin tüm tanımlı izinlere, manager ise simülasyon dışındaki tüm izinlere sahip olmalıdır", () => {
+    for (const permission of Object.values(PERMISSIONS)) {
+      expect(hasPermission("admin", permission)).toBe(true)
+      expect(hasPermission("manager", permission)).toBe(
+        permission !== PERMISSIONS.SIMULATIONS_VIEW
+      )
     }
   })
 

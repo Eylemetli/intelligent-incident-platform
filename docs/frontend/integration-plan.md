@@ -313,3 +313,10 @@ Eylem düzeyi:
 - **Incident Service Read API:** Added `PublicNotificationsController` (`GET /notifications`, `GET /notifications/:id`) guarded by `JwtAuthGuard` + `RolesGuard` (`admin`, `manager`, `developer`), returning sanitized `NotificationDelivery` records with joined incident summary and no `lockedAt`/`lockedBy` fields.
 - **BFF Routes:** `GET /api/notifications`, `GET /api/notifications/[id]` (`INCIDENT_SERVICE_URL`).
 - **Frontend:** `/notifications` (`NotificationsOverview`) with 15s visible-tab polling, summary cards, channel/status/event filters, search, pagination, and read-only detail dialog linking to `/incidents/[id]`.
+
+
+## Step 63 — Simulation Lab & Automation Management
+
+- **Simulation Lab (`/simulations`):** Restricted to `admin` (`PERMISSIONS.SIMULATIONS_VIEW`). Displays Scenario A (Payment failure via `/payments`), Scenario B (Service unavailability via `/services`), Scenario C (Simulated monitoring alert via Postman to `POST /incidents/alerts` without exposing `INTERNAL_SERVICE_KEY`), and 5 disabled planned Kubernetes/Prometheus scenarios.
+- **Automation Management (`/automations`):** Accessible to all authenticated roles (`PERMISSIONS.AUTOMATIONS_VIEW`). Displays static inventory of `Alertmanager Webhook`, `Notification Worker`, and `Notifications` subworkflow from `infrastructure/n8n/workflows/*.json`, plus flow diagrams and `"Canlı çalışma durumu henüz doğrulanamıyor."` notice.
+- **Known Issue (from Step 62):** Manual incident resolution notification behavior reported in Step 62 remains recorded as a known operational observation without modifying backend notification rules.

@@ -1,7 +1,9 @@
-﻿import type { Metadata } from "next"
+import type { Metadata } from "next"
 
+import { AccessDenied } from "@/components/shared/access-denied"
 import { AuthServiceUnavailable } from "@/components/shared/auth-service-unavailable"
-import { PreparationPage } from "@/components/shared/preparation-page"
+import { SimulationsOverview } from "@/features/simulations/components/simulations-overview"
+import { PERMISSIONS, hasPermission } from "@/lib/auth/permissions"
 import { requireAuthenticatedSession } from "@/lib/server/session"
 import { getNavItem } from "@/types/navigation"
 
@@ -17,5 +19,11 @@ export default async function SimulationsPage() {
     return <AuthServiceUnavailable message={session.message} />
   }
 
-  return <PreparationPage description={page.pendingDescription} />
+  if (!hasPermission(session.user.role, PERMISSIONS.SIMULATIONS_VIEW)) {
+    return (
+      <AccessDenied description="Simülasyon Merkezi yalnızca yönetici (admin) rolü için erişilebilirdir." />
+    )
+  }
+
+  return <SimulationsOverview />
 }

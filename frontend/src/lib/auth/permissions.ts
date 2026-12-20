@@ -10,6 +10,8 @@ export const PERMISSIONS = {
   ORDERS_CONFIRM_OWN: "orders:confirm_own",
   PAYMENTS_CREATE_OWN: "payments:create_own",
   PAYMENTS_PROCESS_OWN: "payments:process_own",
+  SIMULATIONS_VIEW: "simulations:view",
+  AUTOMATIONS_VIEW: "automations:view",
 } as const
 
 export type Permission = (typeof PERMISSIONS)[keyof typeof PERMISSIONS]
@@ -27,6 +29,8 @@ export const PERMISSION_MATRIX: Record<Permission, readonly UserRole[]> = {
   [PERMISSIONS.ORDERS_CONFIRM_OWN]: PRIVILEGED_ROLES,
   [PERMISSIONS.PAYMENTS_CREATE_OWN]: ALL_ROLES,
   [PERMISSIONS.PAYMENTS_PROCESS_OWN]: PRIVILEGED_ROLES,
+  [PERMISSIONS.SIMULATIONS_VIEW]: ["admin"],
+  [PERMISSIONS.AUTOMATIONS_VIEW]: ALL_ROLES,
 }
 
 export function isValidUserRole(role: unknown): role is UserRole {
