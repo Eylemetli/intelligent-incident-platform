@@ -25,3 +25,10 @@ docker build -t incidentops/order-service:dev backend/order-service
 docker build -t incidentops/payment-service:dev backend/payment-service
 docker build -t incidentops/incident-service:dev backend/incident-service
 ```
+
+
+## 5. Frontend Containerization (Step 67)
+- **Image:** `incidentops/frontend:dev` (`node:24-slim`, `pnpm@12.16.1`, `output: "standalone"` in `frontend/next.config.ts`).
+- **Runtime:** `NODE_ENV=production`, `NEXT_TELEMETRY_DISABLED=1`, `HOSTNAME=0.0.0.0`, `PORT=3000`, non-root `USER node`, `CMD ["node", "server.js"]`.
+- **Runtime Env Vars:** `AUTH_SERVICE_URL`, `ORDER_SERVICE_URL`, `PAYMENT_SERVICE_URL`, `INCIDENT_SERVICE_URL`, `APP_ORIGIN` (no `NEXT_PUBLIC_*` internal URLs, no baked `.env`).
+- **Build Command:** `docker build -t incidentops/frontend:dev frontend`
