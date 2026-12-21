@@ -3,7 +3,7 @@ services:
     image: postgres:17
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-incident_user}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: incident_db
     volumes:
       - fullstack_postgres_data:/var/lib/postgresql/data
@@ -14,7 +14,7 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - incidentops_net
+      - database_net
 
   auth-migrate:
     build:
@@ -26,14 +26,14 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: ${POSTGRES_USER:-incident_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       DB_DATABASE: incident_db
     command: ["node", "./node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
     depends_on:
       postgres:
         condition: service_healthy
     networks:
-      - incidentops_net
+      - database_net
 
   order-migrate:
     build:
@@ -45,14 +45,14 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: ${POSTGRES_USER:-incident_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       DB_DATABASE: order_db
     command: ["node", "./node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
     depends_on:
       postgres:
         condition: service_healthy
     networks:
-      - incidentops_net
+      - database_net
 
   payment-migrate:
     build:
@@ -64,14 +64,14 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: ${POSTGRES_USER:-incident_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       DB_DATABASE: payment_db
     command: ["node", "./node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
     depends_on:
       postgres:
         condition: service_healthy
     networks:
-      - incidentops_net
+      - database_net
 
   incident-migrate:
     build:
@@ -83,14 +83,14 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: ${POSTGRES_USER:-incident_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       DB_DATABASE: incident_management_db
     command: ["node", "./node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
     depends_on:
       postgres:
         condition: service_healthy
     networks:
-      - incidentops_net
+      - database_net
 
   auth-service:
     image: incidentops/auth-service:dev
@@ -101,21 +101,23 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: ${POSTGRES_USER:-incident_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       DB_DATABASE: incident_db
-      JWT_SECRET: ${JWT_SECRET}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
       JWT_EXPIRES_IN_SECONDS: 900
       CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:3300}
     depends_on:
       auth-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 15s
     networks:
-      - incidentops_net
+      - application_net
+      - database_net
 
   order-service:
     image: incidentops/order-service:dev
@@ -126,21 +128,23 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: ${POSTGRES_USER:-incident_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       DB_DATABASE: order_db
-      JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?INTERNAL_SERVICE_KEY is required}
       CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:3300}
     depends_on:
       order-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 15s
     networks:
-      - incidentops_net
+      - application_net
+      - database_net
 
   payment-service:
     image: incidentops/payment-service:dev
@@ -151,10 +155,10 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: ${POSTGRES_USER:-incident_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       DB_DATABASE: payment_db
-      JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?INTERNAL_SERVICE_KEY is required}
       ORDER_SERVICE_URL: http://order-service:3002
       INCIDENT_SERVICE_URL: http://incident-service:3004
       CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:3300}
@@ -166,12 +170,14 @@ services:
       incident-service:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 15s
     networks:
-      - incidentops_net
+      - application_net
+      - database_net
 
   incident-service:
     image: incidentops/incident-service:dev
@@ -182,21 +188,23 @@ services:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: ${POSTGRES_USER:-incident_user}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       DB_DATABASE: incident_management_db
-      JWT_SECRET: ${JWT_SECRET}
-      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET is required}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY:?INTERNAL_SERVICE_KEY is required}
       CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:3300}
     depends_on:
       incident-migrate:
         condition: service_completed_successfully
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3004/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3004/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 15s
     networks:
-      - incidentops_net
+      - application_net
+      - database_net
 
   frontend:
     build:
@@ -221,12 +229,21 @@ services:
         condition: service_healthy
       incident-service:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
     networks:
-      - incidentops_net
+      - application_net
 
 volumes:
   fullstack_postgres_data:
 
 networks:
-  incidentops_net:
+  application_net:
     driver: bridge
+  database_net:
+    driver: bridge
+    internal: true

@@ -54,3 +54,12 @@ docker compose -p incidentops-fullstack-test -f infrastructure/docker-compose.fu
 - **Runtime Env:** Use `--env-file infrastructure/.env.fullstack` (copied from `.env.fullstack.example`; replace all placeholders with strong unique secrets before fresh deployments). Note: PostgreSQL only applies `POSTGRES_PASSWORD` on fresh volume initialization.
 - **Migration Config:** All four `data-source.ts` files select `*.ts` or `*.js` based on `__filename.endsWith('.ts')`, and `incident-service` loads `dotenv/config` only when running `.ts`.
 - **Remaining Limitations (Deferred to Steps 69–70):** Frontend healthcheck improvements, readiness-based startup dependencies, network/env hardening, full payment & incident E2E scenarios, and direct inspection of session cookie security attributes.
+
+
+## 8. Network, Environment and Healthcheck Hardening (Step 69)
+- **Networks:** `application_net` (frontend + 4 backend services) and `database_net` (`internal: true`, postgres + 4 migrations + 4 backend services). Verified `frontend` cannot resolve `postgres` (`ENOTFOUND`).
+- **Environment Hardening:** Required interpolation (`:?`) on `POSTGRES_PASSWORD`, `JWT_SECRET`, and `INTERNAL_SERVICE_KEY`.
+- **Healthchecks:** Backend services use `/health/ready` (`interval: 10s`, `timeout: 5s`, `retries: 5`, `start_period: 15s`); frontend uses `GET /api/health` (`no-store`, HTTP 200). Note: Compose healthchecks do not automatically restart unhealthy containers.
+- **Outage & Recovery Results:**
+  - Payment Service stopped → `auth-service` `/health/ready=200`, `frontend` `/api/health=200`; recovered after restart.
+  - PostgreSQL stopped → `auth-service` `/health/live=200`, `/health/ready=503`; after PostgreSQL restart, `/health/ready=200` recovered automatically without restarting backend containers.
