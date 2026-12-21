@@ -11,3 +11,5 @@ coverage/
 *.tsbuildinfo
 # Database backups
 *.dump
+
+!infrastructure/.env.fullstack.example

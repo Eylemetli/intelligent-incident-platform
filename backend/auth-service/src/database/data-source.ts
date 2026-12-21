@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { join } from 'node:path';
 import { DataSource } from 'typeorm';
 import { User } from '../users/entities/user.entity';
 
@@ -10,6 +11,12 @@ export default new DataSource({
     password: process.env.DB_PASSWORD,
     database: process.env.DB_DATABASE,
     entities: [User],
-    migrations: ['src/database/migrations/*.ts'],
+    migrations: [
+        join(
+            __dirname,
+            'migrations',
+            __filename.endsWith('.ts') ? '*.ts' : '*.js',
+        ),
+    ],
     synchronize: false,
 });

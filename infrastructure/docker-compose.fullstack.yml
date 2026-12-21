@@ -1,0 +1,232 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-incident_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: incident_db
+    volumes:
+      - fullstack_postgres_data:/var/lib/postgresql/data
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-incident_user} -d incident_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - incidentops_net
+
+  auth-migrate:
+    build:
+      context: ../backend/auth-service
+    image: incidentops/auth-service:dev
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-incident_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_DATABASE: incident_db
+    command: ["node", "./node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - incidentops_net
+
+  order-migrate:
+    build:
+      context: ../backend/order-service
+    image: incidentops/order-service:dev
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-incident_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_DATABASE: order_db
+    command: ["node", "./node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - incidentops_net
+
+  payment-migrate:
+    build:
+      context: ../backend/payment-service
+    image: incidentops/payment-service:dev
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-incident_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_DATABASE: payment_db
+    command: ["node", "./node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - incidentops_net
+
+  incident-migrate:
+    build:
+      context: ../backend/incident-service
+    image: incidentops/incident-service:dev
+    restart: "no"
+    environment:
+      NODE_ENV: production
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-incident_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_DATABASE: incident_management_db
+    command: ["node", "./node_modules/typeorm/cli.js", "migration:run", "-d", "dist/database/data-source.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - incidentops_net
+
+  auth-service:
+    image: incidentops/auth-service:dev
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-incident_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_DATABASE: incident_db
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRES_IN_SECONDS: 900
+      CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:3300}
+    depends_on:
+      auth-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - incidentops_net
+
+  order-service:
+    image: incidentops/order-service:dev
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3002
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-incident_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_DATABASE: order_db
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:3300}
+    depends_on:
+      order-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3002/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - incidentops_net
+
+  payment-service:
+    image: incidentops/payment-service:dev
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3003
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-incident_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_DATABASE: payment_db
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      ORDER_SERVICE_URL: http://order-service:3002
+      INCIDENT_SERVICE_URL: http://incident-service:3004
+      CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:3300}
+    depends_on:
+      payment-migrate:
+        condition: service_completed_successfully
+      order-service:
+        condition: service_healthy
+      incident-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3003/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - incidentops_net
+
+  incident-service:
+    image: incidentops/incident-service:dev
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3004
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USERNAME: ${POSTGRES_USER:-incident_user}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_DATABASE: incident_management_db
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_SERVICE_KEY: ${INTERNAL_SERVICE_KEY}
+      CORS_ORIGINS: ${APP_ORIGIN:-http://localhost:3300}
+    depends_on:
+      incident-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3004/health/live').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - incidentops_net
+
+  frontend:
+    build:
+      context: ../frontend
+    image: incidentops/frontend:dev
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3300}:3000"
+    environment:
+      NODE_ENV: production
+      AUTH_SERVICE_URL: http://auth-service:3001
+      ORDER_SERVICE_URL: http://order-service:3002
+      PAYMENT_SERVICE_URL: http://payment-service:3003
+      INCIDENT_SERVICE_URL: http://incident-service:3004
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3300}
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      order-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      incident-service:
+        condition: service_healthy
+    networks:
+      - incidentops_net
+
+volumes:
+  fullstack_postgres_data:
+
+networks:
+  incidentops_net:
+    driver: bridge
