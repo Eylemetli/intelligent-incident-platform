@@ -32,7 +32,7 @@ export const VERIFIED_WORKFLOWS: readonly AutomationWorkflow[] = [
     purpose:
       "Bekleyen bildirim teslimatlarını periyodik olarak sahiplenir, kilit süresini yeniler ve alt iş akışına iletir.",
     triggerType: "Zamanlanmış Tetikleyici (Schedule)",
-    interval: "Periyodik çalışan işçi (Cron / Interval)",
+    interval: "Her 10 saniyede bir (secondsInterval: 10)",
     stages: [
       "POST /notifications/internal/claim ile teslimatları al",
       "POST /notifications/internal/:id/renew ile kilit yenile",
@@ -60,6 +60,7 @@ export const VERIFIED_WORKFLOWS: readonly AutomationWorkflow[] = [
 ]
 
 export const MONITORING_FLOW_STEPS = [
+  "Prometheus (Planlanan)",
   "Alertmanager (Planlanan)",
   "n8n Webhook",
   "Incident Service",

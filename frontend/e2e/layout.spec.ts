@@ -61,8 +61,8 @@ test("kök adres oturumlu kullanıcıyı kontrol paneline yönlendirir", async (
   await expect(
     page.getByRole("heading", { name: "Kontrol Paneli" }).first()
   ).toBeVisible()
-  await expect(page.getByText("Sistem sağlığı ve operasyonel durum")).toBeVisible()
-  await expect(page.getByText("Olay verileri henüz alınmadı.")).toBeVisible()
+  await expect(page.getByText(/Sistem olayları ve operasyonel özet/)).toBeVisible()
+  await expect(page.getByText("Gösterilecek olay kaydı bulunmuyor.")).toBeVisible()
 
   if (!isMobile) {
     await expect(page.getByText("Geliştirici")).toBeVisible()
@@ -80,7 +80,10 @@ test("menü bağlantıları doğru sayfayı açar ve aktif öğeyi işaretler", 
 
   for (const [title, href] of routes) {
     await openNavigation(page, isMobile)
-    await page.getByRole("link", { name: title }).click()
+    await page
+      .locator("[data-sidebar='sidebar']")
+      .getByRole("link", { name: title })
+      .click()
     if (isMobile) {
       await expect(page.locator("[data-mobile='true']")).toBeHidden()
     }

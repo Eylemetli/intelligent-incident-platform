@@ -190,8 +190,10 @@ test("sipariş listesinden detay sayfasına gidilir, yenileme ve listeye dönü�
   })
 
   await page.goto("/orders")
-  await page.getByRole("link", { name: "ORD-E2E-DETAIL-1" }).click()
-  await expect(page).toHaveURL(new RegExp(`/orders/${orderId}$`))
+  await Promise.all([
+    page.waitForURL(new RegExp(`/orders/${orderId}$`)),
+    page.getByRole("link", { name: "ORD-E2E-DETAIL-1" }).click(),
+  ])
   await expect(page.getByText("ORD-E2E-DETAIL-1").first()).toBeVisible()
   await expect(page.getByText("Onaylandı").first()).toBeVisible()
 
