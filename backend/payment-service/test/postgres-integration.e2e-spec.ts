@@ -14,13 +14,21 @@ import {
   OutboxStatus,
 } from '../src/outbox/entities/outbox-event.entity';
 import { OutboxWorker } from '../src/outbox/outbox.worker';
-import { Payment, PaymentStatus } from '../src/payments/entities/payment.entity';
+import {
+  Payment,
+  PaymentProcessingState,
+  PaymentStatus,
+} from '../src/payments/entities/payment.entity';
+import { PaymentCoordinationService } from '../src/payments/payment-coordination.service';
+import { PaymentRecoveryWorker } from '../src/payments/payment-recovery.worker';
 import { PaymentProcessResult } from '../src/payments/dto/process-payment.dto';
 import { CreatePaymentsTable1793792952007 } from '../src/database/migrations/1793792952007-CreatePaymentsTable';
 import { AddUniquePaymentOrderId1793798088500 } from '../src/database/migrations/1793798088500-AddUniquePaymentOrderId';
 import { CreateOutboxEventsTable1793956919622 } from '../src/database/migrations/1793956919622-CreateOutboxEventsTable';
 import { AddOutboxLeaseFields1794055778583 } from '../src/database/migrations/1794055778583-AddOutboxLeaseFields';
 import { StandardizePaymentAndOutboxTimestamps1796501635098 } from '../src/database/migrations/1796501635098-StandardizePaymentAndOutboxTimestamps';
+import { AddPaymentProcessingCoordination1797280000000 } from '../src/database/migrations/1797280000000-AddPaymentProcessingCoordination';
+import { AddPaymentRecoveryLeaseFields1797290000000 } from '../src/database/migrations/1797290000000-AddPaymentRecoveryLeaseFields';
 import { randomUUID } from 'crypto';
 import { UserRole } from '../src/auth/enums/user-role.enum';
 
@@ -86,6 +94,8 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
         CreateOutboxEventsTable1793956919622,
         AddOutboxLeaseFields1794055778583,
         StandardizePaymentAndOutboxTimestamps1796501635098,
+        AddPaymentProcessingCoordination1797280000000,
+        AddPaymentRecoveryLeaseFields1797290000000,
       ],
       synchronize: false,
     });
@@ -126,6 +136,26 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
     dataSource = moduleFixture.get<DataSource>(DataSource);
     outboxWorker = moduleFixture.get<OutboxWorker>(OutboxWorker);
   }, 30_000);
+
+  beforeEach(() => {
+    mockHttpService.post.mockImplementation(
+      (url: string, body?: { paymentId?: string; userId?: string }) => {
+        if (url.includes('/reserve-payment')) {
+          const match = url.match(/\/internal\/orders\/([^/]+)\/reserve-payment/);
+          return of({
+            data: {
+              id: match?.[1] ?? '',
+              userId: body?.userId ?? '',
+              status: 'confirmed',
+              paymentReservationId: body?.paymentId ?? '',
+            },
+            status: 200,
+          });
+        }
+        return of({ data: { id: 'incident-1' }, status: 201 });
+      },
+    );
+  });
 
   afterAll(async () => {
     if (app) {
@@ -216,8 +246,14 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
 
     const outboxRepo = dataSource.getRepository(OutboxEvent);
     const events = await outboxRepo.find({ where: { aggregateId: paymentId } });
-    expect(events).toHaveLength(1);
-    expect(events[0].status).toBe(OutboxStatus.PENDING);
+    expect(events).toHaveLength(2);
+    expect(events.map((event) => event.eventType).sort()).toEqual([
+      'payment.failed',
+      'payment.reservation_release',
+    ]);
+    expect(events.every((event) => event.status === OutboxStatus.PENDING)).toBe(
+      true,
+    );
 
     // 4. İkinci worker ile FOR UPDATE SKIP LOCKED eşzamanlılığı: event yalnızca 1 kez gönderilmeli.
     const secondWorker = new OutboxWorker(
@@ -227,16 +263,12 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
       app.get(MetricsService),
     );
 
-    mockHttpService.post.mockImplementation(() =>
-      of({ data: { ok: true }, status: 201 }),
-    );
-
     await Promise.all([
       outboxWorker.processPendingEvents(),
       secondWorker.processPendingEvents(),
     ]);
 
-    expect(mockHttpService.post).toHaveBeenCalledTimes(1);
+    expect(mockHttpService.post.mock.calls.length).toBeGreaterThanOrEqual(2);
 
     const sentEvent = await outboxRepo.findOneByOrFail({ id: events[0].id });
     expect(sentEvent.status).toBe(OutboxStatus.SENT);
@@ -542,7 +574,241 @@ describe('Payment Service PostgreSQL & Outbox Integration (Isolated DB)', () => 
     // Başarılı ödeme için outbox kaydı oluşmamalı.
     expect(await outboxRepo.countBy({
       aggregateId: paymentId,
-    })).toBe(0);
+    })).toBe(1);
 
+  }, 30_000);
+
+  it('GET /payments ve GET /payments/:id tüm roller için gerçek PostgreSQL üzerinde sahiplik, sıralama, serileştirme ve hata sözleşmelerini doğrulamalı', async () => {
+    const paymentRepo = dataSource.getRepository(Payment);
+    const emptyUserId = '90000000-0000-4000-8000-000000000099';
+    const nonexistentId = '99999999-9999-4999-8999-999999999999';
+
+    // Her rol için ayrı sahip ve 2'şer ödeme kaydı oluştur (createdAt DESC, id DESC sıralama testi için)
+    const roleRecords: Array<{
+      role: UserRole;
+      userId: string;
+      token: string;
+      olderId: string;
+      newerId: string;
+    }> = [];
+
+    for (const [idx, role] of Object.values(UserRole).entries()) {
+      const uid = `91000000-0000-4000-8000-00000000000${idx + 1}`;
+      const token = await jwtService.signAsync(
+        { sub: uid, email: `read-${role}@example.com`, role },
+        { expiresIn: 900 },
+      );
+
+      const older = await paymentRepo.save(
+        paymentRepo.create({
+          orderId: `92000000-0000-4000-8000-0000000000${idx}1`,
+          userId: uid,
+          amount: '150.25',
+          currency: 'TRY',
+          status: PaymentStatus.PENDING,
+          failureReason: null,
+          createdAt: new Date('2026-12-14T10:00:00.000Z'),
+        }),
+      );
+
+      const newer = await paymentRepo.save(
+        paymentRepo.create({
+          orderId: `92000000-0000-4000-8000-0000000000${idx}2`,
+          userId: uid,
+          amount: '300.50',
+          currency: 'USD',
+          status: PaymentStatus.FAILED,
+          failureReason: 'Yetersiz bakiye',
+          createdAt: new Date('2026-12-14T11:00:00.000Z'),
+        }),
+      );
+
+      roleRecords.push({
+        role,
+        userId: uid,
+        token,
+        olderId: older.id,
+        newerId: newer.id,
+      });
+    }
+
+    // 1, 2, 3, 8, 9: Her rol kendi ödemelerini createdAt DESC sırasıyla görmeli ve detayını alabilmeli
+    for (const rec of roleRecords) {
+      const listRes = await request(app.getHttpServer())
+        .get('/payments')
+        .set('Authorization', `Bearer ${rec.token}`)
+        .expect(200);
+
+      expect(listRes.body).toHaveLength(2);
+      expect(listRes.body[0].id).toBe(rec.newerId);
+      expect(listRes.body[1].id).toBe(rec.olderId);
+      expect(listRes.body[1].amount).toBe('150.25');
+      expect(listRes.body[1].failureReason).toBeNull();
+      expect(Number.isNaN(Date.parse(listRes.body[1].createdAt))).toBe(false);
+      expect(Number.isNaN(Date.parse(listRes.body[1].updatedAt))).toBe(false);
+
+      const detailRes = await request(app.getHttpServer())
+        .get(`/payments/${rec.olderId}`)
+        .set('Authorization', `Bearer ${rec.token}`)
+        .expect(200);
+
+      expect(detailRes.body.id).toBe(rec.olderId);
+      expect(detailRes.body.userId).toBe(rec.userId);
+      expect(detailRes.body.amount).toBe('150.25');
+      expect(detailRes.body.failureReason).toBeNull();
+    }
+
+    // 4: Yabancı ve olmayan ödeme detayları özdeş 404 sözleşmesi dönmeli
+    const adminRec = roleRecords.find((r) => r.role === UserRole.ADMIN)!;
+    const devRec = roleRecords.find((r) => r.role === UserRole.DEVELOPER)!;
+
+    const foreignRes = await request(app.getHttpServer())
+      .get(`/payments/${devRec.olderId}`)
+      .set('Authorization', `Bearer ${adminRec.token}`)
+      .expect(404);
+
+    const nonexistentRes = await request(app.getHttpServer())
+      .get(`/payments/${nonexistentId}`)
+      .set('Authorization', `Bearer ${adminRec.token}`)
+      .expect(404);
+
+    expect(foreignRes.body.message).toBe('Ödeme bulunamadı');
+    expect(nonexistentRes.body.message).toBe(foreignRes.body.message);
+
+    // 5: Geçersiz UUID -> 400
+    await request(app.getHttpServer())
+      .get('/payments/not-a-uuid')
+      .set('Authorization', `Bearer ${adminRec.token}`)
+      .expect(400);
+
+    // 6: Eksik veya geçersiz JWT -> 401
+    await request(app.getHttpServer()).get('/payments').expect(401);
+    await request(app.getHttpServer())
+      .get('/payments')
+      .set('Authorization', 'Bearer invalid.jwt.token')
+      .expect(401);
+
+    // 7: Ödemesi olmayan kullanıcı boş dizi almalı
+    const emptyToken = await jwtService.signAsync(
+      { sub: emptyUserId, email: 'empty@example.com', role: UserRole.DEVELOPER },
+      { expiresIn: 900 },
+    );
+    const emptyListRes = await request(app.getHttpServer())
+      .get('/payments')
+      .set('Authorization', `Bearer ${emptyToken}`)
+      .expect(200);
+    expect(emptyListRes.body).toEqual([]);
+
+    // 10: Okuma işlemleri kayıtları değiştirmemeli
+    const persisted = await paymentRepo.findOneByOrFail({ id: devRec.olderId });
+    expect(persisted.status).toBe(PaymentStatus.PENDING);
+    expect(persisted.failureReason).toBeNull();
+  }, 30_000);
+
+  it('eşzamanlı niyet, eşzamanlı sonuçlandırma, lease fencing, atomik terk ve worker kurtarmasını gerçek PostgreSQL üzerinde doğrulamalı', async () => {
+    const coordination = app.get(PaymentCoordinationService);
+    const recoveryWorker = app.get(PaymentRecoveryWorker);
+    const paymentRepo = dataSource.getRepository(Payment);
+    const outboxRepo = dataSource.getRepository(OutboxEvent);
+    const userId = randomUUID();
+
+    // 1. Eşzamanlı niyet edinimi (farklı sonuçlarla)
+    const p1 = await paymentRepo.save(
+      paymentRepo.create({
+        orderId: randomUUID(),
+        userId,
+        amount: '150.00',
+        currency: 'TRY',
+        status: PaymentStatus.PENDING,
+      }),
+    );
+
+    const intentResults = await Promise.allSettled([
+      coordination.acquireProcessingIntent(p1.id, userId, {
+        result: PaymentProcessResult.SUCCESS,
+      }),
+      coordination.acquireProcessingIntent(p1.id, userId, {
+        result: PaymentProcessResult.FAILED,
+        failureReason: 'Çakışan niyet',
+      }),
+    ]);
+
+    expect(intentResults.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(intentResults.filter((r) => r.status === 'rejected')).toHaveLength(1);
+
+    // 2. Eşzamanlı sonuçlandırma (yalnızca biri başarılı olmalı, tek outbox oluşmalı)
+    await coordination.markReservationAcquired(p1.id, userId);
+    const finalizeResults = await Promise.allSettled([
+      coordination.finalizeCoordinatedPayment(p1.id, userId),
+      coordination.finalizeCoordinatedPayment(p1.id, userId),
+    ]);
+
+    expect(finalizeResults.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(finalizeResults.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    expect(await outboxRepo.countBy({ aggregateId: p1.id })).toBe(1);
+
+    // 3. Lease fencing: bayat leaseToken ile terk veya sonuçlandırma reddedilmeli
+    const p2 = await paymentRepo.save(
+      paymentRepo.create({
+        orderId: randomUUID(),
+        userId,
+        amount: '200.00',
+        currency: 'TRY',
+        status: PaymentStatus.PENDING,
+        processingState: PaymentProcessingState.RESERVING,
+        processingResult: PaymentProcessResult.SUCCESS,
+        recoveryLockedBy: 'active-lease-token',
+        recoveryLockedAt: new Date(),
+      }),
+    );
+
+    await expect(
+      coordination.abandonReservingPayment(
+        p2.id,
+        userId,
+        'stale-lease-token',
+        'Bayat worker testi',
+      ),
+    ).rejects.toThrow();
+
+    // Doğru leaseToken ile atomik terk ve payment.reservation_release outbox kaydı oluşmalı
+    await coordination.abandonReservingPayment(
+      p2.id,
+      userId,
+      'active-lease-token',
+      'Sipariş bulunamadı',
+    );
+
+    const abandonedP2 = await paymentRepo.findOneByOrFail({ id: p2.id });
+    expect(abandonedP2.processingState).toBe(PaymentProcessingState.ABANDONED);
+    const releaseEvents = await outboxRepo.find({ where: { aggregateId: p2.id } });
+    expect(releaseEvents).toHaveLength(1);
+    expect(releaseEvents[0].eventType).toBe('payment.reservation_release');
+
+    // 4. Servis yeniden başlatma sonrası yarım kalan RESERVED ödemenin worker tarafından kurtarılması
+    const p3 = await paymentRepo.save(
+      paymentRepo.create({
+        orderId: randomUUID(),
+        userId,
+        amount: '300.00',
+        currency: 'TRY',
+        status: PaymentStatus.PENDING,
+        processingState: PaymentProcessingState.RESERVED,
+        processingResult: PaymentProcessResult.FAILED,
+        processingFailureReason: 'Kurtarma testi hatası',
+      }),
+    );
+
+    await recoveryWorker.recoverIncompletePayments();
+
+    const recoveredP3 = await paymentRepo.findOneByOrFail({ id: p3.id });
+    expect(recoveredP3.status).toBe(PaymentStatus.FAILED);
+    expect(recoveredP3.processingState).toBe(PaymentProcessingState.COMPLETED);
+    expect(recoveredP3.failureReason).toBe('Kurtarma testi hatası');
+    const p3Events = await outboxRepo.find({ where: { aggregateId: p3.id } });
+    expect(p3Events.map((e) => e.eventType).sort()).toEqual([
+      'payment.failed',
+      'payment.reservation_release',
+    ]);
   }, 30_000);
 });

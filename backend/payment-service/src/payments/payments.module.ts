@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
+import { PaymentCoordinationService } from './payment-coordination.service';
+import { PaymentRecoveryWorker } from './payment-recovery.worker';
 import { Payment } from './entities/payment.entity';
 import { AuthModule } from '../auth/auth.module';
 import { HttpModule } from '@nestjs/axios';
@@ -19,6 +21,6 @@ import { MetricsModule } from '../metrics/metrics.module';
     IncidentClientModule,
     MetricsModule,],
   controllers: [PaymentsController],
-  providers: [PaymentsService],
+  providers: [PaymentsService, PaymentCoordinationService, PaymentRecoveryWorker],
 })
 export class PaymentsModule { }

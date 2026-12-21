@@ -6,7 +6,9 @@ import { Client } from 'pg';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { Order, OrderStatus } from '../src/orders/entities/order.entity';
+import { OrderPaymentReservation } from '../src/orders/entities/order-payment-reservation.entity';
 import { CreateOrdersTable1793709965597 } from '../src/database/migrations/1793709965597-CreateOrdersTable';
+import { AddOrderPaymentReservations1797270000000 } from '../src/database/migrations/1797270000000-AddOrderPaymentReservations';
 import { randomUUID } from 'crypto';
 import { UserRole } from '../src/auth/enums/user-role.enum';
 
@@ -53,8 +55,11 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
       username: user,
       password,
       database: testDbName,
-      entities: [Order],
-      migrations: [CreateOrdersTable1793709965597],
+      entities: [Order, OrderPaymentReservation],
+      migrations: [
+        CreateOrdersTable1793709965597,
+        AddOrderPaymentReservations1797270000000,
+      ],
       synchronize: false,
     });
     await ds.initialize();
@@ -64,6 +69,7 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
     // Geçici test veritabanının kullanılmasını sağla
     process.env.DB_DATABASE = testDbName;
     process.env.JWT_SECRET = 'pg-integration-shared-jwt-secret-test-only';
+    process.env.INTERNAL_SERVICE_KEY = 'pg-integration-internal-key-test-only';
 
     // Environment hazırlandıktan sonra AppModule yüklenir
     const { AppModule } = await import('../src/app.module.js');
@@ -266,5 +272,260 @@ describe('Order Service PostgreSQL Integration (Isolated DB)', () => {
       .toBe(OrderStatus.CONFIRMED);
 
     expect(confirmedOrder.userId).toBe(ownerId);
+  });
+
+  async function createFreshOrderForOwner(
+    ownerId: string,
+    role: UserRole = UserRole.ADMIN,
+  ) {
+    const token = await jwtService.signAsync(
+      { sub: ownerId, email: `concurrency-${ownerId}@example.com`, role },
+      { expiresIn: 900 },
+    );
+
+    const createRes = await request(app.getHttpServer())
+      .post('/orders')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ totalAmount: 325.75, currency: 'TRY' })
+      .expect(201);
+
+    return {
+      orderId: createRes.body.id as string,
+      orderNumber: createRes.body.orderNumber as string,
+      token,
+    };
+  }
+
+  function assertOrderContract(
+    body: Record<string, unknown>,
+    expectedOrderId: string,
+    expectedUserId: string,
+    expectedStatus: OrderStatus,
+  ) {
+    expect(body.id).toBe(expectedOrderId);
+    expect(body.userId).toBe(expectedUserId);
+    expect(typeof body.orderNumber).toBe('string');
+    expect(body.totalAmount).toBe('325.75');
+    expect(body.currency).toBe('TRY');
+    expect(body.status).toBe(expectedStatus);
+    expect(Number.isNaN(Date.parse(String(body.createdAt)))).toBe(false);
+    expect(Number.isNaN(Date.parse(String(body.updatedAt)))).toBe(false);
+  }
+
+  it('Test 1: eş zamanlı iki confirm isteğinden yalnızca biri 200 diğeri 409 döner', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000001';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const [resA, resB] = await Promise.all([
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/confirm`)
+        .set('Authorization', `Bearer ${token}`),
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/confirm`)
+        .set('Authorization', `Bearer ${token}`),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const winner = resA.status === 200 ? resA : resB;
+    assertOrderContract(winner.body, orderId, ownerId, OrderStatus.CONFIRMED);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CONFIRMED);
+    expect(persisted.userId).toBe(ownerId);
+  });
+
+  it('Test 2: eş zamanlı iki cancel isteğinden yalnızca biri 200 diğeri 409 döner', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000002';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const [resA, resB] = await Promise.all([
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/cancel`)
+        .set('Authorization', `Bearer ${token}`),
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/cancel`)
+        .set('Authorization', `Bearer ${token}`),
+    ]);
+
+    const statuses = [resA.status, resB.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+
+    const winner = resA.status === 200 ? resA : resB;
+    assertOrderContract(winner.body, orderId, ownerId, OrderStatus.CANCELLED);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CANCELLED);
+    expect(persisted.userId).toBe(ownerId);
+  });
+
+  it('Test 3: eş zamanlı confirm ve cancel sonrasında nihai durum cancelled olur ve confirm ile ezilemez', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000003';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const [confirmRes, cancelRes] = await Promise.all([
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/confirm`)
+        .set('Authorization', `Bearer ${token}`),
+      request(app.getHttpServer())
+        .patch(`/orders/${orderId}/cancel`)
+        .set('Authorization', `Bearer ${token}`),
+    ]);
+
+    expect(cancelRes.status).toBe(200);
+    expect([200, 409]).toContain(confirmRes.status);
+    assertOrderContract(cancelRes.body, orderId, ownerId, OrderStatus.CANCELLED);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CANCELLED);
+    expect(persisted.userId).toBe(ownerId);
+
+    // İptal edilmiş sipariş tekrar confirm edilememeli
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+  });
+
+  it('Test 4: cancel önce kazandığında confirm 409 döner ve cancelled durumu korunur', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000004';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const cancelRes = await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    assertOrderContract(cancelRes.body, orderId, ownerId, OrderStatus.CANCELLED);
+
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CANCELLED);
+  });
+
+  it('Test 5: confirm önce kazandığında ardından cancel 200 döner ve nihai durum cancelled olur', async () => {
+    const ownerId = '30000000-0000-4000-8000-000000000005';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    const confirmRes = await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    assertOrderContract(confirmRes.body, orderId, ownerId, OrderStatus.CONFIRMED);
+
+    const cancelRes = await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+    assertOrderContract(cancelRes.body, orderId, ownerId, OrderStatus.CANCELLED);
+
+    const persisted = await app.get(DataSource).getRepository(Order).findOneByOrFail({
+      id: orderId,
+    });
+    expect(persisted.status).toBe(OrderStatus.CANCELLED);
+  });
+
+  it('Test 6: dahili rezervasyon, iptal koruması, mark-paid, release-payment ve fencing gerçek PostgreSQL üzerinde çalışmalı', async () => {
+    const internalKey = process.env.INTERNAL_SERVICE_KEY!;
+    const ownerId = '40000000-0000-4000-8000-000000000001';
+    const { orderId, token } = await createFreshOrderForOwner(ownerId);
+
+    // Önce confirmed yap
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/confirm`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(200);
+
+    const paymentId1 = randomUUID();
+    const paymentId2 = randomUUID();
+
+    // Geçersiz/eksik X-Service-Key -> 401
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(401);
+
+    // Rezervasyon al (200) ve idempotent tekrar (200)
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(200);
+
+    // Rezerve edilmiş sipariş iptal edilememeli (409)
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
+
+    // Farklı paymentId ile rezervasyon reddedilmeli (409)
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId2, userId: ownerId })
+      .expect(409);
+
+    // Release ve idempotent release (200), ardından gecikmiş reserve (409)
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/release-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/release-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(200);
+
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId1, userId: ownerId })
+      .expect(409);
+
+    // Yeni paymentId2 ile rezerve et ve mark-paid (200) + idempotent mark-paid (200)
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/reserve-payment`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId2, userId: ownerId })
+      .expect(200);
+
+    const paidRes = await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/mark-paid`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId2, userId: ownerId })
+      .expect(200);
+    expect(paidRes.body.status).toBe(OrderStatus.PAID);
+
+    await request(app.getHttpServer())
+      .post(`/internal/orders/${orderId}/mark-paid`)
+      .set('X-Service-Key', internalKey)
+      .send({ paymentId: paymentId2, userId: ownerId })
+      .expect(200);
+
+    // Paid sipariş iptal edilememeli (409)
+    await request(app.getHttpServer())
+      .patch(`/orders/${orderId}/cancel`)
+      .set('Authorization', `Bearer ${token}`)
+      .expect(409);
   });
 });

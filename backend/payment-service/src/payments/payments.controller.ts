@@ -1,6 +1,7 @@
 import {
     Body,
     Controller,
+    Get,
     Post,
     Req,
     UseGuards,
@@ -10,6 +11,34 @@ import {
 } from '@nestjs/common';
 
 import { PaymentsService } from './payments.service';
+import { Payment } from './entities/payment.entity';
+
+function toPublicPayment(
+    payment: Payment,
+): Omit<
+    Payment,
+    | 'processingState'
+    | 'processingResult'
+    | 'processingFailureReason'
+    | 'recoveryAttempts'
+    | 'recoveryNextAttemptAt'
+    | 'recoveryLockedAt'
+    | 'recoveryLockedBy'
+    | 'recoveryLastError'
+> {
+    const {
+        processingState: _ps,
+        processingResult: _pr,
+        processingFailureReason: _pfr,
+        recoveryAttempts: _ra,
+        recoveryNextAttemptAt: _rna,
+        recoveryLockedAt: _rla,
+        recoveryLockedBy: _rlb,
+        recoveryLastError: _rle,
+        ...publicPayment
+    } = payment;
+    return publicPayment;
+}
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { ProcessPaymentDto } from './dto/process-payment.dto';
 
@@ -30,31 +59,51 @@ export class PaymentsController {
     ) { }
 
     @Post()
-    create(
+    async create(
         @Body() dto: CreatePaymentDto,
         @Req() request: AuthenticatedRequest,
     ) {
         const token = request.headers.authorization!.split(' ')[1];
 
-        return this.paymentsService.create(
-            dto,
-            request.user!.sub,
-            token,
+        return toPublicPayment(
+            await this.paymentsService.create(
+                dto,
+                request.user!.sub,
+                token,
+            ),
+        );
+    }
+
+    @Get()
+    async findAll(@Req() request: AuthenticatedRequest) {
+        const payments = await this.paymentsService.findAll(request.user!.sub);
+        return payments.map(toPublicPayment);
+    }
+
+    @Get(':id')
+    async findOne(
+        @Param('id', ParseUUIDPipe) id: string,
+        @Req() request: AuthenticatedRequest,
+    ) {
+        return toPublicPayment(
+            await this.paymentsService.findOne(id, request.user!.sub),
         );
     }
 
     // Ödeme simülasyonunu yalnızca admin ve manager yapabilir.
     @Patch(':id/process')
     @Roles(UserRole.ADMIN, UserRole.MANAGER)
-    process(
+    async process(
         @Param('id', ParseUUIDPipe) id: string,
         @Body() dto: ProcessPaymentDto,
         @Req() request: AuthenticatedRequest,
     ) {
-        return this.paymentsService.process(
-            id,
-            request.user!.sub,
-            dto,
+        return toPublicPayment(
+            await this.paymentsService.process(
+                id,
+                request.user!.sub,
+                dto,
+            ),
         );
     }
 }

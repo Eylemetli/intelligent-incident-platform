@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { HttpModule } from '@nestjs/axios';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { OutboxEvent } from './entities/outbox-event.entity';
@@ -8,6 +9,7 @@ import { MetricsModule } from '../metrics/metrics.module';
 
 @Module({
     imports: [
+        HttpModule,
         TypeOrmModule.forFeature([OutboxEvent]),
         IncidentClientModule,
         MetricsModule,

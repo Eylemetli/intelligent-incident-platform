@@ -12,6 +12,9 @@ export const envValidationSchema = Joi.object({
 
     // JWT doğrulama anahtarı
     JWT_SECRET: Joi.string().min(32).required(),
+
+    // Dahili servisler arası iletişim anahtarı
+    INTERNAL_SERVICE_KEY: Joi.string().min(16).required(),
 }).unknown(true).prefs({
     abortEarly: false,
 });

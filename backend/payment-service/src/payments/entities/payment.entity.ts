@@ -14,8 +14,17 @@ export enum PaymentStatus {
     REFUNDED = 'refunded',
 }
 
+export enum PaymentProcessingState {
+    NONE = 'none',
+    RESERVING = 'reserving',
+    RESERVED = 'reserved',
+    COMPLETED = 'completed',
+    ABANDONED = 'abandoned',
+}
+
 @Entity('payments')
 @Index('UQ_payments_order_id', ['orderId'], { unique: true })
+@Index('IDX_payments_processing_recovery', ['status', 'processingState'])
 export class Payment {
     @PrimaryGeneratedColumn('uuid')
     id: string;
@@ -55,6 +64,45 @@ export class Payment {
         nullable: true,
     })
     failureReason: string | null;
+
+    @Column({
+        name: 'processing_state',
+        type: 'enum',
+        enum: PaymentProcessingState,
+        default: PaymentProcessingState.NONE,
+    })
+    processingState: PaymentProcessingState;
+
+    @Column({
+        name: 'processing_result',
+        type: 'varchar',
+        length: 20,
+        nullable: true,
+    })
+    processingResult: string | null;
+
+    @Column({
+        name: 'processing_failure_reason',
+        type: 'varchar',
+        length: 500,
+        nullable: true,
+    })
+    processingFailureReason: string | null;
+
+    @Column({ name: 'recovery_attempts', type: 'int', default: 0 })
+    recoveryAttempts: number;
+
+    @Column({ name: 'recovery_next_attempt_at', type: 'timestamptz', nullable: true })
+    recoveryNextAttemptAt: Date | null;
+
+    @Column({ name: 'recovery_locked_at', type: 'timestamptz', nullable: true })
+    recoveryLockedAt: Date | null;
+
+    @Column({ name: 'recovery_locked_by', type: 'varchar', length: 100, nullable: true })
+    recoveryLockedBy: string | null;
+
+    @Column({ name: 'recovery_last_error', type: 'varchar', length: 500, nullable: true })
+    recoveryLastError: string | null;
 
     @CreateDateColumn({
         name: 'created_at',

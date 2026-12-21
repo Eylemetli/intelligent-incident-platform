@@ -9,6 +9,7 @@ describe('Order Environment Validation', () => {
         DB_PASSWORD: 'test_password',
         DB_DATABASE: 'test_db',
         JWT_SECRET: 'a'.repeat(32),
+        INTERNAL_SERVICE_KEY: 'b'.repeat(16),
     };
 
     it('geçerli yapılandırmayı kabul etmeli', () => {

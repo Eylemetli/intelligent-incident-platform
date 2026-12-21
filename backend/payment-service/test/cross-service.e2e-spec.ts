@@ -93,6 +93,7 @@ describe('Cross-Service End-to-End Integration (4 Live Services + Isolated Postg
       env: {
         PORT: '3112',
         JWT_SECRET: sharedJwtSecret,
+        INTERNAL_SERVICE_KEY: internalKey,
       },
     },
     {
@@ -323,14 +324,18 @@ describe('Cross-Service End-to-End Integration (4 Live Services + Isolated Postg
     });
     await payDbClient.connect();
     const outboxCheck = await payDbClient.query(
-      `SELECT status, EXTRACT(EPOCH FROM (sent_at - created_at)) AS diff_sec FROM outbox_events WHERE aggregate_id = $1`,
+      `SELECT event_type, status, EXTRACT(EPOCH FROM (sent_at - created_at)) AS diff_sec FROM outbox_events WHERE aggregate_id = $1`,
       [payment.id],
     );
     await payDbClient.end();
-    expect(outboxCheck.rows).toHaveLength(1);
-    expect(outboxCheck.rows[0].status).toBe('sent');
-    expect(Number(outboxCheck.rows[0].diff_sec)).toBeGreaterThanOrEqual(0);
-    expect(Number(outboxCheck.rows[0].diff_sec)).toBeLessThan(20);
+    expect(outboxCheck.rows).toHaveLength(2);
+    const failedEventRow = outboxCheck.rows.find(
+      (r: { event_type: string }) => r.event_type === 'payment.failed',
+    );
+    expect(failedEventRow).toBeDefined();
+    expect(failedEventRow.status).toBe('sent');
+    expect(Number(failedEventRow.diff_sec)).toBeGreaterThanOrEqual(0);
+    expect(Number(failedEventRow.diff_sec)).toBeLessThan(20);
 
     // 5. Monitoring Alert -> Incident -> Notification Queue -> Claim -> Renew -> Sent / Failed -> Resolved
     const alertBase = {
@@ -767,13 +772,14 @@ describe('Cross-Service End-to-End Integration (4 Live Services + Isolated Postg
       expect(finalPayment.rows[0].user_id).toBe(owner.id);
       expect(finalPayment.rows[0].failure_reason).toBeNull();
 
-      // Yetkisiz işlemlerden outbox kaydı oluşmamalı.
+      // Başarılı ödeme için yalnızca payment.succeeded outbox kaydı oluşmalı.
       const finalOutbox = await payDbClient.query(
-        'SELECT id FROM outbox_events WHERE aggregate_id = $1',
+        'SELECT event_type FROM outbox_events WHERE aggregate_id = $1',
         [payment.id],
       );
 
-      expect(finalOutbox.rows).toHaveLength(0);
+      expect(finalOutbox.rows).toHaveLength(1);
+      expect(finalOutbox.rows[0].event_type).toBe('payment.succeeded');
 
       // İlgili ödeme için incident oluşmamalı.
       const incidentRes = await fetch(
