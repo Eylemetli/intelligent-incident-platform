@@ -63,3 +63,7 @@ docker compose -p incidentops-fullstack-test -f infrastructure/docker-compose.fu
 - **Outage & Recovery Results:**
   - Payment Service stopped → `auth-service` `/health/ready=200`, `frontend` `/api/health=200`; recovered after restart.
   - PostgreSQL stopped → `auth-service` `/health/live=200`, `/health/ready=503`; after PostgreSQL restart, `/health/ready=200` recovered automatically without restarting backend containers.
+
+
+## 9. Step 70 Final Security Review
+- See [container-security-report.md](../security/container-security-report.md) for pinned image digests, Docker Scout CVE counts, and user-verified full-stack integration results.
