@@ -1,4 +1,7 @@
-import 'dotenv/config';
+if (__filename.endsWith('.ts')) {
+    require('dotenv/config');
+}
+import { join } from 'node:path';
 import { DataSource } from 'typeorm';
 import { Incident } from '../incidents/entities/incident.entity';
 import { NotificationDelivery } from '../notifications/entities/notification-delivery.entity';
@@ -11,6 +14,12 @@ export default new DataSource({
     password: process.env.DB_PASSWORD,
     database: process.env.DB_DATABASE,
     entities: [Incident, NotificationDelivery],
-    migrations: ['src/database/migrations/*.ts'],
+    migrations: [
+        join(
+            __dirname,
+            'migrations',
+            __filename.endsWith('.ts') ? '*.ts' : '*.js',
+        ),
+    ],
     synchronize: false,
 });
