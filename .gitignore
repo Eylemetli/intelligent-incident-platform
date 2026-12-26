@@ -13,3 +13,4 @@ coverage/
 *.dump
 
 !infrastructure/.env.fullstack.example
+infrastructure/kubernetes/config/app-secrets.yaml
