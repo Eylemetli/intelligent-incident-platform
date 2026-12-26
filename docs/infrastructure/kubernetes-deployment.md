@@ -68,3 +68,9 @@ Remove-Variable pgPass, jwtSecret, internalKey -ErrorAction SilentlyContinue
 - **Manifests (`infrastructure/kubernetes/database/`):** `postgres-init-configmap.yaml`, `postgres-service.yaml` (`postgres-headless` + ClusterIP `postgres:5432`), `postgres-statefulset.yaml` (`postgres:17@sha256:3b0cda93be7c8dba2ed484d19393d93845dc3dafb88973e248ba8e6d99d784e1`, `1` replica, `2Gi` `hostpath` PVC, `100m/256Mi` requests, `500m/512Mi` limits).
 - **Initialization:** `01-init-databases.sql` mounts to `/docker-entrypoint-initdb.d` and runs only when `PGDATA` (`/var/lib/postgresql/data/pgdata`) is empty.
 - **Verification:** `statefulset/postgres` `1/1`, `pvc/postgres-data-postgres-0` `Bound`, all 4 databases (`incident_db`, `order_db`, `payment_db`, `incident_management_db`) created, and Pod recreation persistence test passed (`42` survived `kubectl delete pod postgres-0`).
+
+
+## 7. Kubernetes Database Migration Jobs (Step 75)
+- **Manifests (`infrastructure/kubernetes/backend/`):** `auth-migration-job.yaml`, `order-migration-job.yaml`, `payment-migration-job.yaml`, `incident-migration-job.yaml` (`imagePullPolicy: Never`, `restartPolicy: Never`, `backoffLimit: 2`, `activeDeadlineSeconds: 300`, `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`).
+- **Job Immutability Note:** Kubernetes Jobs are immutable after creation; for future migration releases, delete the completed Job (`kubectl delete job <name> -n incidentops`) before re-applying (`kubectl apply -f ...`).
+- **Idempotency Verification:** Temporary `*-migration-idemp` Jobs ran sequentially; all 4 reported `No migrations are pending` and were removed. Migration history counts remained unchanged (`auth`: 1, `order`: 2, `payment`: 7, `incident`: 5).
