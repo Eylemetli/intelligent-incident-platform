@@ -56,3 +56,15 @@ $internalKey = New-Base64Secret 48
 
 Remove-Variable pgPass, jwtSecret, internalKey -ErrorAction SilentlyContinue
 ```
+
+
+## 6. PostgreSQL StatefulSet and Persistent Storage (Step 74)
+- **Manifests (`infrastructure/kubernetes/database/`):** `postgres-init-configmap.yaml`, `postgres-service.yaml` (`postgres-headless` + ClusterIP `postgres:5432`), `postgres-statefulset.yaml` (`postgres:17@sha256:3b0cda93be7c8dba2ed484d19393d93845dc3dafb88973e248ba8e6d99d784e1`, `1` replica, `2Gi` `hostpath` PVC, `100m/256Mi` requests, `500m/512Mi` limits).
+- **Initialization:** `01-init-databases.sql` mounts to `/docker-entrypoint-initdb.d` and runs only when `PGDATA` (`/var/lib/postgresql/data/pgdata`) is empty.
+- **Verification:** `statefulset/postgres` `1/1`, `pvc/postgres-data-postgres-0` `Bound`, all 4 databases (`incident_db`, `order_db`, `payment_db`, `incident_management_db`) created, and Pod recreation persistence test passed (`42` survived `kubectl delete pod postgres-0`).
+
+
+## 6. PostgreSQL StatefulSet and Persistent Storage (Step 74)
+- **Manifests (`infrastructure/kubernetes/database/`):** `postgres-init-configmap.yaml`, `postgres-service.yaml` (`postgres-headless` + ClusterIP `postgres:5432`), `postgres-statefulset.yaml` (`postgres:17@sha256:3b0cda93be7c8dba2ed484d19393d93845dc3dafb88973e248ba8e6d99d784e1`, `1` replica, `2Gi` `hostpath` PVC, `100m/256Mi` requests, `500m/512Mi` limits).
+- **Initialization:** `01-init-databases.sql` mounts to `/docker-entrypoint-initdb.d` and runs only when `PGDATA` (`/var/lib/postgresql/data/pgdata`) is empty.
+- **Verification:** `statefulset/postgres` `1/1`, `pvc/postgres-data-postgres-0` `Bound`, all 4 databases (`incident_db`, `order_db`, `payment_db`, `incident_management_db`) created, and Pod recreation persistence test passed (`42` survived `kubectl delete pod postgres-0`).
