@@ -74,3 +74,9 @@ Remove-Variable pgPass, jwtSecret, internalKey -ErrorAction SilentlyContinue
 - **Manifests (`infrastructure/kubernetes/backend/`):** `auth-migration-job.yaml`, `order-migration-job.yaml`, `payment-migration-job.yaml`, `incident-migration-job.yaml` (`imagePullPolicy: Never`, `restartPolicy: Never`, `backoffLimit: 2`, `activeDeadlineSeconds: 300`, `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`).
 - **Job Immutability Note:** Kubernetes Jobs are immutable after creation; for future migration releases, delete the completed Job (`kubectl delete job <name> -n incidentops`) before re-applying (`kubectl apply -f ...`).
 - **Idempotency Verification:** Temporary `*-migration-idemp` Jobs ran sequentially; all 4 reported `No migrations are pending` and were removed. Migration history counts remained unchanged (`auth`: 1, `order`: 2, `payment`: 7, `incident`: 5).
+
+
+## 8. Auth Service Deployment and Service (Step 76)
+- **Manifests (`infrastructure/kubernetes/backend/`):** `auth-deployment.yaml` (`1` replica, `incidentops/auth-service:dev`, `imagePullPolicy: Never`, `100m/192Mi` requests, `500m/384Mi` limits, `runAsUser: 1000`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false`, `/tmp` `emptyDir`) and `auth-service.yaml` (`ClusterIP` on port `3001`).
+- **Verification:** `deployment/auth-service` `1/1` (`pod/auth-service` `Running`, `0` restarts), `/health`, `/health/live`, `/health/ready`, `/metrics` all returned `200`, and port-forward Auth API smoke test (`register`, `login`, `profile`, invalid credentials `401`, unauthenticated `401`) passed.
+- **Additional Step 76 Checks:** `readOnlyRootFilesystem: true` verified (`Read-only file system`), `/metrics` returned valid Prometheus exposition (`# HELP` / `# TYPE`), and `developer` role received `403` on `GET /auth/admin-only`.
