@@ -90,3 +90,44 @@ Remove-Variable pgPass, jwtSecret, internalKey -ErrorAction SilentlyContinue
 ## 10. Payment Service Deployment and Service (Step 78)
 - **Manifests (`infrastructure/kubernetes/backend/`):** `payment-deployment.yaml` (`1` replica, `incidentops/payment-service:dev`, `imagePullPolicy: Never`, `100m/192Mi` requests, `500m/384Mi` limits, `runAsUser: 1000`, `readOnlyRootFilesystem: true`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false`, `/tmp` `emptyDir`) and `payment-service.yaml` (`ClusterIP` on port `3003`).
 - **Verification:** `deployment/payment-service` `1/1`, `uid=1000(node)`, `readOnlyRootFilesystem: true`, `order-service:3002/health/ready=200` via Kubernetes DNS, `/health`, `/health/live`, `/health/ready` (`200`), `/metrics` (valid Prometheus format), `GET /payments` (`200`), unauthenticated (`401`), `developer` `process` (`403`). Full `paid` and failed-payment incident flows are deferred until `admin`/`manager` demo seeding and Incident Service (Step 79).
+
+## Step 79 — Incident Service Deployment and Backend Integration
+
+### Deployment & Service
+- Manifests:
+  - `infrastructure/kubernetes/backend/incident-deployment.yaml`
+  - `infrastructure/kubernetes/backend/incident-service.yaml`
+- Pod `incident-service` (`incidentops/incident-service:dev`, `imagePullPolicy: Never`, port `3004`) rolled out and reached `1/1 Running`.
+- Security context verified: `uid=1000`, `gid=1000`, `readOnlyRootFilesystem: true` (`EROFS` on `/` write).
+- Probes & metrics verified (`200 OK`): `/health`, `/health/live`, `/health/ready`, `/metrics` (Prometheus exposition format `# HELP` / `# TYPE`).
+- Cross-service DNS/HTTP verified from `payment-service` to `http://incident-service:3004/health/ready` (`200 OK`).
+
+### Demo Accounts & Cross-Service Integration Verification
+- Provisioned `admin.demo@example.com` and `manager.demo@example.com` via temporary `auth-demo-seed-temp` Job (deleted after completion).
+- **Payment E2E:**
+  - Successful payment (`result: "success"`) -> `paymentStatus=success`.
+  - Failed payment (`result: "failed"`) -> `paymentStatus=failed`, order remained `confirmed`, automatic `application` incident created (`GET /incidents` returned `source=application`).
+  - Cross-user isolation: manager reading admin's payment returned `404`.
+- **Incident API, RBAC & Monitoring Alerts:**
+  - `POST /incidents` -> `open` -> `investigating` -> `resolved` (`resolvedAt` populated); reopen (`resolved` -> `open`) rejected with `409`.
+  - `developer` role `POST /incidents` rejected with `403`; unauthenticated `GET /incidents` rejected with `401`.
+  - `POST /incidents/alerts` without `X-Service-Key` rejected with `401`.
+  - `POST /incidents/alerts` with `X-Service-Key`: `firing` created incident, duplicate `firing` returned same incident ID (idempotent), `resolved` transitioned status to `resolved`; `6` `notification_deliveries` rows observed in `incident_management_db`.
+- All temporary test records, temporary developer user, and port-forwards were cleaned up.
+
+### Step 79 Finalization Verification
+- **Idempotency & Successful Payment:** Duplicate `POST /payments` for the same `orderId` returned the same payment ID; `PATCH /payments/:id/process` (`result: "success"`) transitioned `payments.status=success`, `outbox_events` (`payment.succeeded`) to `sent`, `order_payment_reservations.state=paid`, and `orders.status=paid`.
+- **Failed Payment:** `payments.status=failed`; at the 6s check, `payment.failed` and `payment.reservation_release` outbox events were `pending` and `order_payment_reservations.state` was still `reserved` (async outbox delivery had not yet completed within 6s).
+- **Notification Deliveries:** Synthetic `high` severity `firing` alert created 2 `notification_deliveries` rows (`email|opened|pending` and `telegram|opened|pending`).
+- **Incident RBAC & Internal Auth:** `developer` `GET /incidents` returned `200`, `developer` `PATCH /incidents/:id/status` returned `403`, and invalid `X-Service-Key` on `POST /incidents/alerts` returned `401`.
+- **Cluster & Cleanup:** All 4 backend Deployments (`auth-service`, `order-service`, `payment-service`, `incident-service`) and `postgres-0` are `1/1 Ready`; `incident-service` resources are `100m/160Mi` requests and `400m/320Mi` limits; temporary seed Job and test records were removed while `admin.demo@example.com` and `manager.demo@example.com` remain intact.
+- **Failed Payment Outbox & Reservation Release (10s Outbox Worker Verification):**
+  - Verified in `6.05s` via 3s database polling:
+    - `payment_db.payments`: `f197fc02-020a-4823-b1b2-bce52c7fcbb7` -> `status=failed`
+    - `payment_db.outbox_events`:
+      - `6268ef86-dba9-45c7-a345-e0e224cbda95` (`payment.failed`) -> `status=sent`, `attempts=0`
+      - `fdbac08f-4464-43e4-a1ad-2987bd8dc34b` (`payment.reservation_release`) -> `status=sent`, `attempts=0`
+    - `order_db.order_payment_reservations`: `f197fc02-020a-4823-b1b2-bce52c7fcbb7` -> `state=released`
+    - `order_db.orders`: `246225e7-6abd-42c4-b525-96383adb3c73` -> `status=confirmed`, `payment_reservation_id=NULL`
+    - `incident_management_db.incidents`: `5f50df0e-3dbf-4a25-bdb4-ff2e6c93c0bc` (`source=application`, `severity=high`, `status=open`)
+  - All temporary test records and port-forwards were cleaned up after verification.
