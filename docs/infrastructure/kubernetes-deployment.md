@@ -190,3 +190,42 @@ Remove-Variable pgPass, jwtSecret, internalKey -ErrorAction SilentlyContinue
   - `DELETE /api/session` (authenticated) -> `200`, session cookie cleared.
   - `POST /api/session` (`Origin: https://evil.example`) -> `403`; `GET /api/orders` (unauthenticated) -> `401`.
   - All 5 application Deployments and `postgres-0` remain `1/1 Ready`.
+
+## Step 81 — Health Probes and Resource Management
+
+### Health Endpoint Semantics & Probe Standardization
+- Backend `/health/live`: process-level liveness (does not depend on PostgreSQL or downstream services).
+- Backend `/health/ready`: database-dependent readiness (`503` when PostgreSQL is unavailable).
+- Frontend `/api/health`: independent frontend liveness/readiness (`200` even when backend services or PostgreSQL are unavailable).
+- Standardized `timeoutSeconds: 3` on `incident-service` and `frontend` (`startupProbe`, `readinessProbe`, `livenessProbe`) to prevent 1s timeout false-negatives observed in cluster events.
+
+### Resource Requests, Limits & QoS
+| Workload | CPU Request / Limit | Memory Request / Limit | QoS Class |
+|---|---|---|---|
+| `auth-service` | `100m` / `500m` | `192Mi` / `384Mi` | `Burstable` |
+| `order-service` | `100m` / `400m` | `160Mi` / `320Mi` | `Burstable` |
+| `payment-service` | `100m` / `500m` | `192Mi` / `384Mi` | `Burstable` |
+| `incident-service` | `100m` / `400m` | `160Mi` / `320Mi` | `Burstable` |
+| `frontend` | `100m` / `400m` | `160Mi` / `320Mi` | `Burstable` |
+| `traefik` | `100m` / `300m` | `128Mi` / `256Mi` | `Burstable` |
+| `postgres` | `100m` / `500m` | `256Mi` / `512Mi` | `Burstable` |
+
+- **Node Capacity:** `8` CPU, `3803356Ki` (~3.63 GiB) allocatable memory; `MemoryPressure=False`, `DiskPressure=False`, `PIDPressure=False`.
+- **Metrics API Limitation:** Metrics Server is not installed; actual runtime CPU/memory utilization is not measured in this step. Upcoming Prometheus, Grafana, Alertmanager, and n8n workloads should use conservative requests/limits within the remaining ~2.3 GiB memory headroom.
+
+### Controlled PostgreSQL Outage & Recovery Verification
+- **PVC Preserved:** `postgres-data-postgres-0` -> `pvc-976176a1-7352-4148-8d3c-984569f7aa83` (`Bound` before and after).
+- **During Outage (`postgres` scaled to `0` for 35s):**
+  - All 4 backend `EndpointSlice` readiness states transitioned to `false`.
+  - `frontend` `EndpointSlice` remained `true` and `http://localhost/api/health` returned `200`.
+  - Backend container restart counts remained `0`.
+- **After Recovery (`postgres` scaled back to `1`):**
+  - All 5 Deployments (`auth-service`, `order-service`, `payment-service`, `incident-service`, `frontend`) and `postgres-0` returned to `1/1 Ready` with `0` restarts.
+  - `http://localhost/api/health` returned `200`.
+- **Direct Pod Health During Outage (`127.0.0.1` inside each backend Pod):**
+  - `auth-service`: `/health/live` = `200`, `/health/ready` = `503`
+  - `order-service`: `/health/live` = `200`, `/health/ready` = `503`
+  - `payment-service`: `/health/live` = `200`, `/health/ready` = `503`
+  - `incident-service`: `/health/live` = `200`, `/health/ready` = `503`
+- **Post-Recovery Verification:** All 4 backend `/health/ready` endpoints returned `200`, all 5 Deployments returned `1/1 Ready` with `0` restarts, `postgres-data-postgres-0` (`pvc-976176a1-7352-4148-8d3c-984569f7aa83`) remained `Bound`, demo accounts (`admin.demo@example.com`, `manager.demo@example.com`) remained intact, and `http://localhost/api/health` returned `200`.
+- **Headroom Clarification:** The ~2.3 GiB figure represents *theoretical request-based memory headroom* (`3803356Ki` allocatable minus configured Pod memory requests), not actual measured available memory (Metrics Server is not installed).
