@@ -131,3 +131,62 @@ Remove-Variable pgPass, jwtSecret, internalKey -ErrorAction SilentlyContinue
     - `order_db.orders`: `246225e7-6abd-42c4-b525-96383adb3c73` -> `status=confirmed`, `payment_reservation_id=NULL`
     - `incident_management_db.incidents`: `5f50df0e-3dbf-4a25-bdb4-ff2e6c93c0bc` (`source=application`, `severity=high`, `status=open`)
   - All temporary test records and port-forwards were cleaned up after verification.
+
+## Step 80 — Frontend Deployment, Service and Ingress
+
+### Frontend Deployment & Service
+- Manifests:
+  - `infrastructure/kubernetes/frontend/frontend-deployment.yaml`
+  - `infrastructure/kubernetes/frontend/frontend-service.yaml`
+- Pod `frontend` (`incidentops/frontend:dev`, `imagePullPolicy: Never`, port `3000`) rolled out and reached `1/1 Running` (`EndpointSlice` active).
+- Environment: `NODE_ENV=production`, `PORT=3000`, `HOSTNAME=0.0.0.0`, `NEXT_TELEMETRY_DISABLED=1`, `APP_ORIGIN=http://localhost:3000`, and internal `AUTH_SERVICE_URL`, `ORDER_SERVICE_URL`, `PAYMENT_SERVICE_URL`, `INCIDENT_SERVICE_URL` from `incidentops-config`. No `JWT_SECRET`, `INTERNAL_SERVICE_KEY`, or `DB_PASSWORD` injected.
+- Security: `runAsNonRoot: true`, `runAsUser: 1000`, `runAsGroup: 1000`, `readOnlyRootFilesystem: true` (with `emptyDir` mounts at `/tmp` and `/app/.next/cache`), `allowPrivilegeEscalation: false`, `capabilities.drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, `automountServiceAccountToken: false`.
+- Resources: `requests: 100m CPU / 160Mi memory`, `limits: 400m CPU / 320Mi memory`.
+- Probes: `startupProbe`, `readinessProbe`, and `livenessProbe` on `/api/health` (`3000`).
+
+### Ingress & Browser Access
+- **Ingress Controller Status:** `kubectl get ingressclass` returned no resources and no ingress controller pods are running in `docker-desktop`. No ingress controller was installed automatically; a supported controller (e.g., Traefik or Envoy Gateway, avoiding retired `ingress-nginx`) is required for Ingress routing.
+- **Localhost Port-Forward Fallback:**
+  ```powershell
+  kubectl port-forward --address 127.0.0.1 -n incidentops svc/frontend 3000:3000
+  ```
+  Then open `http://localhost:3000/login` in the browser.
+
+### Runtime & BFF Verification
+- `GET /api/health` -> `200`; `GET /login` -> `200`; DNS/HTTP from `frontend` Pod to all four backend `/health/ready` endpoints -> `200`.
+- `POST /api/session` (valid demo admin, `Origin: http://localhost:3000`) -> `200`, `Set-Cookie` with `HttpOnly`, `SameSite=Lax`, `Secure`.
+- `POST /api/session` (invalid credentials) -> `401`.
+- `GET /api/orders` (unauthenticated) -> `401`.
+- `POST /api/session` (untrusted `Origin: https://evil.example`) -> `403`.
+- `GET /api/services/health` (authenticated) -> `200`, all 4 backend services `healthy`.
+- `DELETE /api/session` (authenticated, `Origin: http://localhost:3000`) -> `200`, session cookie cleared.
+
+### Step 80 Finalization — Traefik Ingress Controller
+- **Versions & Compatibility:**
+  - Helm: `v4.3.3` (`KubeClientVersion: v1.37`), Kubernetes: `v1.34.1`.
+  - Traefik Helm Chart: `traefik/traefik` pinned at `43.4.0` (App Version `v3.8.3`).
+- **Manifests:**
+  - `infrastructure/kubernetes/namespaces/ingress-system-namespace.yaml`
+  - `infrastructure/kubernetes/network/traefik-values.yaml`
+  - `infrastructure/kubernetes/network/frontend-ingress.yaml`
+- **Installation & Rollback:**
+  ```powershell
+  C:\Tools\helm\helm.exe upgrade --install traefik traefik/traefik --version 43.4.0 --namespace ingress-system -f infrastructure/kubernetes/network/traefik-values.yaml --wait --timeout 120s
+  # Rollback:
+  C:\Tools\helm\helm.exe uninstall traefik --namespace ingress-system
+  ```
+- **Configuration & Resources:**
+  - Single-replica Deployment in `ingress-system` (`requests: 100m CPU / 128Mi memory`, `limits: 300m CPU / 256Mi memory`).
+  - `providers.kubernetesIngress.enabled: true`, `ingressClass.name: traefik` (`isDefaultClass: true`).
+  - Disabled: `kubernetesCRD`, `kubernetesGateway`, `ingressRoute.dashboard`, `api.dashboard`, `api.insecure`, `checkNewVersion`, `sendAnonymousUsage`.
+  - `service/traefik` (`LoadBalancer`) bound to `localhost` (`80:32076/TCP, 443:32443/TCP`).
+- **Frontend Ingress & Origin:**
+  - `frontend-ingress` (`networking.k8s.io/v1`, `ingressClassName: traefik`) routes `http://localhost/` (`Prefix`) to `frontend:3000`.
+  - `frontend` `APP_ORIGIN` updated to `http://localhost`. Note: `http://localhost` is a local development HTTP configuration (not production TLS); modern browsers treat `localhost` as a trustworthy origin for `Secure` cookies.
+- **Verification Results (via `http://localhost` Traefik Ingress):**
+  - `GET /login` -> `200`, `GET /api/health` -> `200`.
+  - `POST /api/session` (valid demo admin, `Origin: http://localhost`) -> `200` (`HttpOnly`, `SameSite=Lax`, `Secure`).
+  - `GET /api/services/health` (authenticated) -> `200`, all 4 backend services `healthy`.
+  - `DELETE /api/session` (authenticated) -> `200`, session cookie cleared.
+  - `POST /api/session` (`Origin: https://evil.example`) -> `403`; `GET /api/orders` (unauthenticated) -> `401`.
+  - All 5 application Deployments and `postgres-0` remain `1/1 Ready`.
