@@ -82,3 +82,19 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
   - Restart Grafana in an elevated PowerShell: `Restart-Service -Name Grafana` (allow sufficient startup time before checking the listening port).
   - Verify listening socket: `Get-NetTCPConnection -LocalPort 3000 -State Listen` → confirmed `127.0.0.1:3000 Listen`.
   - Grafana UI verified at `http://127.0.0.1:3000` (with Prometheus `port-forward` active on `127.0.0.1:9090`).
+
+## Step 87 — IncidentOps Grafana Monitoring Dashboard
+- **Dashboard File:** `infrastructure/grafana/dashboards/incidentops-overview.json`
+- **Title & UID:** `IncidentOps - System Overview` (`uid: incidentops-system-overview`), default time range `now-30m` (`30s` auto-refresh), configurable `${DS_PROMETHEUS}` data source variable.
+- **Panels & Validated PromQL Queries:**
+  1. **Auth / Order / Payment / Incident Service Status (`stat`):** `up{namespace="incidentops", job="<service>"}` (`NO DATA` when missing, `UP`/`DOWN` mapped).
+  2. **CPU Usage per Service (`timeseries`):** `rate(process_cpu_seconds_total{namespace="incidentops"}[5m])`
+  3. **Resident Memory Usage per Service (`timeseries`):** `process_resident_memory_bytes{namespace="incidentops"}`
+  4. **Total HTTP Requests per Service (`timeseries`):** `sum by (service) (http_requests_total{namespace="incidentops"})`
+  5. **HTTP Request Rate per Service (`timeseries`):** `sum by (service) (rate(http_requests_total{namespace="incidentops"}[5m]))`
+  6. **HTTP 5xx Error Percentage per Service (`timeseries`):** `(sum by (service) (rate(http_requests_total{namespace="incidentops", status_code=~"5.."}[5m])) or 0 * sum by (service) (rate(http_requests_total{namespace="incidentops"}[5m]))) / (sum by (service) (rate(http_requests_total{namespace="incidentops"}[5m])) > 0) * 100`
+  7. **P95 HTTP Response Latency per Service (`timeseries`):** `histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket{namespace="incidentops"}[5m])))`
+- **Manual Import Instructions:**
+  1. Ensure Prometheus `port-forward` is running on `127.0.0.1:9090`.
+  2. Open Grafana at `http://127.0.0.1:3000`, go to **Dashboards → New → Import**.
+  3. Upload `infrastructure/grafana/dashboards/incidentops-overview.json`, select the `prometheus` data source for `DS_PROMETHEUS`, and click **Import**.
