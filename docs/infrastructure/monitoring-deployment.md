@@ -1,0 +1,44 @@
+# Monitoring Deployment (Step 84 — Prometheus & kube-prometheus-stack)
+
+## 1. Architecture & Versions
+- **Namespace:** `monitoring`
+- **Helm Chart:** `prometheus-community/kube-prometheus-stack` pinned at **`96.11.2`** (App Version `v0.96.0`, Prometheus `v3.17.0-distroless`).
+- **Enabled Components:** Prometheus Operator, Prometheus Server (`1` replica, `StatefulSet`), `kube-state-metrics`.
+- **Intentionally Disabled (until subsequent steps):** Grafana, Alertmanager, Node Exporter, `defaultRules`, and Docker Desktop-incompatible control-plane targets (`kubeControllerManager`, `kubeScheduler`, `kubeEtcd`, `kubeProxy`).
+- **Values File:** `infrastructure/kubernetes/monitoring/kube-prometheus-stack-values.yaml`.
+
+## 2. Installation, Upgrade & Rollback
+```powershell
+C:\Tools\helm\helm.exe repo add prometheus-community https://prometheus-community.github.io/helm-charts
+C:\Tools\helm\helm.exe repo update
+C:\Tools\helm\helm.exe upgrade --install kube-prometheus-stack prometheus-community/kube-prometheus-stack `
+  --version 96.11.2 --namespace monitoring `
+  -f infrastructure/kubernetes/monitoring/kube-prometheus-stack-values.yaml --wait --timeout 180s
+
+# Rollback:
+C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
+```
+
+## 3. Resource Requests, Limits & Storage
+| Component | CPU Request / Limit | Memory Request / Limit |
+|---|---|---|
+| `prometheus` | `100m` / `500m` | `256Mi` / `512Mi` |
+| `prometheusOperator` | `50m` / `200m` | `64Mi` / `128Mi` |
+| `kube-state-metrics` | `50m` / `200m` | `64Mi` / `128Mi` |
+
+- **Scrape / Evaluation Interval:** `30s` / `30s`.
+- **Retention & Storage:** `24h`, `1GB` retention size on a `2Gi` `ReadWriteOnce` PVC (`hostpath` StorageClass, `pvc-4a16fd86-d812-408e-931e-8a782491799d` `Bound`).
+- **Service Exposure:** `ClusterIP` only (`kube-prometheus-stack-prometheus:9090`). Access locally via:
+  ```powershell
+  kubectl port-forward --address 127.0.0.1 -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090
+  ```
+
+## 4. Verification Results
+- **Health:** `/-/healthy` → `200`, `/-/ready` → `200`.
+- **Targets:** `10` UP (`apiserver`, `coredns`, `kube-state-metrics`, `kubelet`, `kube-prometheus-stack-operator`, `kube-prometheus-stack-prometheus`), `0` DOWN.
+- **PromQL (`incidentops`):**
+  - `kube_pod_status_phase{namespace="incidentops",phase="Running"}==1`: `6`
+  - `kube_deployment_status_replicas_available{namespace="incidentops"}`: `5`
+  - `kube_node_status_condition{condition="Ready",status="true"}`: `1`
+- **Application Metrics:** `serviceMonitorSelectorNilUsesHelmValues: false` is configured; NestJS application `ServiceMonitor`s will be added in the next step.
+- **Application Health:** All 5 `incidentops` Deployments and `postgres-0` remain `1/1 Ready`, `http://localhost/api/health` → `200`.
