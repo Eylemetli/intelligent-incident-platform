@@ -237,3 +237,28 @@ Remove-Variable pgPass, jwtSecret, internalKey -ErrorAction SilentlyContinue
   - `infrastructure/kubernetes/network/application-network-policies.yaml`
 - **Security Audit:** All 5 application Deployments run as non-root (`1000:1000`), `readOnlyRootFilesystem: true`, `automountServiceAccountToken: false`; all backend Services and PostgreSQL are `ClusterIP`; `incidentops` has no custom Roles/RoleBindings.
 - Full report: `docs/security/kubernetes-security-report.md`.
+
+## Step 83 — Self-Healing, Scaling and Integration Validation
+
+### Restart Analysis
+- `postgres-0` (`RESTARTS: 6`) last termination reason was `Completed` (`exitCode: 0`) with previous logs showing `database system is shut down` cleanly at `2026-12-29 12:12:33.566 UTC`, confirming a graceful host/Docker Desktop restart rather than `OOMKilled` or an application crash.
+
+### Self-Healing (`order-service`, 1 Replica)
+- Deleted `order-service-588595c7c9-dcsj5` (`UID: 435bd738-4669-4b87-b30b-72051331f0f`).
+- ReplicaSet reconciled and created `order-service-588595c7c9-sc87s` (`UID: 3ca28aad-d9a6-4aae-b839-48638b66ea45`) in **`57.41s`** (`EndpointSlice` `10.1.0.69` `ready=true`, `/health/ready` `200`).
+- Note: A single-replica Deployment experiences temporary unavailability during Pod replacement; zero downtime is not claimed.
+
+### Manual Horizontal Scaling (`order-service`, 1 -> 2 -> 1)
+- Scaled `order-service` to `2` replicas (`order-service-588595c7c9-sc87s` `10.1.0.69` and `order-service-588595c7c9-6hd79` `10.1.0.70`, both `ready=true`).
+- Deleted `order-service-588595c7c9-6hd79` while `sc87s` remained available; 10/10 `http://order-service:3002/health/ready` requests succeeded (`ok=10 fail=0`), and Kubernetes restored 2/2 Ready in **`12.15s`**.
+- Restored `order-service` to `1` replica (`kubectl scale deployment/order-service -n incidentops --replicas=1`).
+- Automatic horizontal scaling (HPA) is not implemented, and single-node Docker Desktop does not provide multi-node high availability.
+
+### PostgreSQL Persistence
+- Created temporary table `step83_persistence_test` in `incident_db`, inserted `'k8s-persistence-ok'`, and gracefully deleted `pod/postgres-0`.
+- `postgres-0` recovered in **`16.09s`** with new `UID: e80d41cd-9562-4477-8862-7ede87347ca8`, preserving `postgres-data-postgres-0` (`pvc-976176a1-7352-4148-8d3c-984569f7aa83`, `Bound`) and `'k8s-persistence-ok'`. All 4 backend `/health/ready` endpoints returned `200`.
+
+### Final Integration & Cluster State
+- All 4 backend services returned `200` for `/health`, `/health/live`, `/health/ready`, and `/metrics`.
+- Through Traefik (`http://localhost`): `/api/health` `200`, login `200`, `/api/services/health` `200` (4 `healthy`), successful payment -> `order=paid`, failed payment -> `order=confirmed` + `1` `application` incident, logout `200`.
+- All 5 Deployments (`1/1`), `postgres-0` (`1/1`), `traefik` (`1/1`), and 4 migration Jobs (`Complete`) are healthy; no `NetworkPolicy` is applied in `incidentops`.
