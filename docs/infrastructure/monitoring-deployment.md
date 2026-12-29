@@ -57,3 +57,28 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
   - Note: `frontend` (Next.js) does not expose a `/metrics` endpoint.
 - **Target Verification:** `14` UP (`10` baseline + `4` NestJS services), `0` DOWN.
 - **Rollback vs Uninstall Note:** `helm rollback kube-prometheus-stack <revision> -n monitoring` restores a previous Helm revision; `helm uninstall` removes the release. Neither should be used casually.
+
+## Step 86 — Grafana Deployment Architecture (Native Windows Grafana)
+- **Architecture Decision:** On this 8 GB RAM Windows host, running Grafana inside Docker Desktop Kubernetes (`kube-prometheus-stack` revision 3) caused resource pressure and pod restarts. Grafana OSS **13.4.1** is therefore run **natively on Windows** at `http://localhost:3000`, while Prometheus remains in Kubernetes (`monitoring` namespace).
+- **Helm Reconciliation:** `kube-prometheus-stack-values.yaml` sets `grafana.enabled: false`; Helm revision `4` (`96.11.2`) reconciled cleanly with `STATUS: deployed`.
+- **Preserved Kubernetes Resources:** `pvc/kube-prometheus-stack-grafana` (`1Gi`, `pvc-c6fcd44e-e302-4395-9034-74bf60781dac`, annotated `helm.sh/resource-policy=keep`), `secret/grafana-admin-credentials`, and `pvc/prometheus-...` (`2Gi`, `pvc-4a16fd86-d812-408e-931e-8a782491799d`) remain `Bound` and intact.
+- **Optional Future Kubernetes Grafana:** Saved in `infrastructure/kubernetes/monitoring/grafana-optional-values.yaml` for environments with >8 GB RAM.
+- **Connecting Windows Grafana to Kubernetes Prometheus:**
+  ```powershell
+  kubectl port-forward --address 127.0.0.1 -n monitoring svc/kube-prometheus-stack-prometheus 9090:9090
+  ```
+  - Grafana Data Source URL: `http://127.0.0.1:9090` (verified with `sum(up)`, `up{namespace="incidentops"}`, `process_resident_memory_bytes{namespace="incidentops"}`, and `http_requests_total`).
+- **Starting/Stopping Windows Grafana:** Manage via Windows Services (`Grafana` service) or `grafana-server.exe` in the local installation directory.
+- **Security & Limitations:** `port-forward` is bound strictly to `127.0.0.1:9090`; neither Prometheus nor Grafana is exposed publicly.
+- **Verified Native Windows Grafana Security Configuration (`C:\Program Files\GrafanaLabs\grafana\conf\custom.ini`):**
+  ```ini
+  [server]
+  http_addr = 127.0.0.1
+  http_port = 3000
+
+  [analytics]
+  reporting_enabled = false
+  ```
+  - Restart Grafana in an elevated PowerShell: `Restart-Service -Name Grafana` (allow sufficient startup time before checking the listening port).
+  - Verify listening socket: `Get-NetTCPConnection -LocalPort 3000 -State Listen` → confirmed `127.0.0.1:3000 Listen`.
+  - Grafana UI verified at `http://127.0.0.1:3000` (with Prometheus `port-forward` active on `127.0.0.1:9090`).
