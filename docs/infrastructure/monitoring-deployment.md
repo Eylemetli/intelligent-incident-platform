@@ -42,3 +42,18 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
   - `kube_node_status_condition{condition="Ready",status="true"}`: `1`
 - **Application Metrics:** `serviceMonitorSelectorNilUsesHelmValues: false` is configured; NestJS application `ServiceMonitor`s will be added in the next step.
 - **Application Health:** All 5 `incidentops` Deployments and `postgres-0` remain `1/1 Ready`, `http://localhost/api/health` → `200`.
+
+## Step 85 — Microservice Metrics Integration (`ServiceMonitor`)
+- **Manifest:** `infrastructure/kubernetes/monitoring/application-servicemonitors.yaml` (4 `ServiceMonitor` resources in `monitoring` discovering `incidentops` Services on named port `http`, path `/metrics`, `interval: 30s`, `scrapeTimeout: 10s`, `scheme: http`).
+  - `auth-service` (`app: auth-service`, `:3001/metrics`)
+  - `order-service` (`app: order-service`, `:3002/metrics`)
+  - `payment-service` (`app: payment-service`, `:3003/metrics`)
+  - `incident-service` (`app.kubernetes.io/name: incident-service`, `:3004/metrics`)
+- **Config-Reloader Hardening:** Added `prometheusOperator.prometheusConfigReloader.resources` (`requests: 10m / 16Mi`, `limits: 100m / 64Mi`) in `kube-prometheus-stack-values.yaml` and upgraded release (`REVISION: 2`, preserving PVC `pvc-4a16fd86-d812-408e-931e-8a782491799d`).
+- **Metrics Inventory (all 4 NestJS services via `prom-client`):**
+  - Default Node.js/process metrics (`process_cpu_seconds_total`, `process_resident_memory_bytes`, `nodejs_eventloop_lag_seconds`, `nodejs_heap_size_used_bytes`, `nodejs_gc_duration_seconds`, etc.).
+  - `http_requests_total` (`counter`, labels: `method`, `route`, `status_code`, `service`).
+  - `http_request_duration_seconds` (`histogram`, labels: `method`, `route`, `status_code`, `service`).
+  - Note: `frontend` (Next.js) does not expose a `/metrics` endpoint.
+- **Target Verification:** `14` UP (`10` baseline + `4` NestJS services), `0` DOWN.
+- **Rollback vs Uninstall Note:** `helm rollback kube-prometheus-stack <revision> -n monitoring` restores a previous Helm revision; `helm uninstall` removes the release. Neither should be used casually.
