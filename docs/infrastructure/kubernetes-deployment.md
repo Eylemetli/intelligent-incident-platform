@@ -229,3 +229,11 @@ Remove-Variable pgPass, jwtSecret, internalKey -ErrorAction SilentlyContinue
   - `incident-service`: `/health/live` = `200`, `/health/ready` = `503`
 - **Post-Recovery Verification:** All 4 backend `/health/ready` endpoints returned `200`, all 5 Deployments returned `1/1 Ready` with `0` restarts, `postgres-data-postgres-0` (`pvc-976176a1-7352-4148-8d3c-984569f7aa83`) remained `Bound`, demo accounts (`admin.demo@example.com`, `manager.demo@example.com`) remained intact, and `http://localhost/api/health` returned `200`.
 - **Headroom Clarification:** The ~2.3 GiB figure represents *theoretical request-based memory headroom* (`3803356Ki` allocatable minus configured Pod memory requests), not actual measured available memory (Metrics Server is not installed).
+
+## Step 82 — Network Policies and Security
+- **CNI Enforcement Test:** Tested in isolated `netpol-test` namespace; `default-deny-ingress` did not block TCP `8080` (`CONNECT:OK` before and after). Docker Desktop CNI does not enforce `NetworkPolicy`; therefore policies were **validated via dry-run** but **not applied** to `incidentops`.
+- **Manifests Created:**
+  - `infrastructure/kubernetes/network/default-deny-policies.yaml`
+  - `infrastructure/kubernetes/network/application-network-policies.yaml`
+- **Security Audit:** All 5 application Deployments run as non-root (`1000:1000`), `readOnlyRootFilesystem: true`, `automountServiceAccountToken: false`; all backend Services and PostgreSQL are `ClusterIP`; `incidentops` has no custom Roles/RoleBindings.
+- Full report: `docs/security/kubernetes-security-report.md`.
