@@ -120,3 +120,29 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
   - `Pod Memory Working Set (incidentops)`: `sum by (namespace, pod) (container_memory_working_set_bytes{namespace="incidentops", pod!="", container=""})`
   - `Pod Memory Usage % of Limits (incidentops)`: `sum by (namespace, pod) (container_memory_working_set_bytes{namespace="incidentops", pod!="", container=""}) / (sum by (namespace, pod) (kube_pod_container_resource_limits{namespace="incidentops", resource="memory"}) > 0) * 100` (pod-level comparison against summed container limits).
 - **Node Memory Requests / Limits (% Allocatable):** Filtered to active pods (`kube_pod_status_phase{phase!~"Succeeded|Failed"} == 1`), yielding **`50.83%`** requests and **`98.76%`** limits, matching `kubectl describe node docker-desktop` (`1888Mi (50%)` / `3668Mi (98%)`).
+
+## Step 89 — Prometheus Alert Rules (`PrometheusRule`)
+- **Manifest:** `infrastructure/kubernetes/monitoring/application-prometheus-rules.yaml` (`PrometheusRule/incidentops-application-rules` in `monitoring`, discovered via `ruleSelectorNilUsesHelmValues: false`).
+- **Groups & Rules (10 total, all `health=ok`, `state=inactive`):**
+  - `incidentops.application`:
+    - `ServiceDown` (`1m`, `critical`): `up{namespace="incidentops", job=~"auth-service|order-service|payment-service|incident-service"} == 0` or `absent(...)` for each expected backend job. (Note: scrape availability is not equivalent to application readiness.)
+    - `HighCPUUsage` (`2m`, `high`): pod-level cAdvisor `container_cpu_usage_seconds_total{container="", cpu="total"}` > 80% of running pod CPU limits.
+    - `HighMemoryUsage` (`2m`, `high`): pod-level cAdvisor `container_memory_working_set_bytes{container=""}` > 80% of running pod memory limits.
+    - `HighHTTPErrorRate` (`2m`, `high`): HTTP 5xx ratio > 5% with minimum traffic `> 0.05 req/s`.
+    - `HighResponseLatency` (`2m`, `medium`): P95 HTTP latency > 2s with minimum traffic `> 0.05 req/s`.
+  - `incidentops.kubernetes`:
+    - `PodRestartDetected` (`0m`, `medium`): `increase(kube_pod_container_status_restarts_total{namespace="incidentops"}[5m]) > 0`
+    - `DeploymentUnavailable` (`1m`, `high`): `kube_deployment_status_replicas_available{namespace="incidentops"} < kube_deployment_spec_replicas{namespace="incidentops"}`
+    - `NodeNotReady` (`1m`, `critical`): `kube_node_status_condition{condition="Ready", status!="true"} == 1`
+    - `NodePressure` (`1m`, `high`): `kube_node_status_condition{condition=~"MemoryPressure|DiskPressure|PIDPressure", status="true"} == 1`
+    - `PersistentVolumeNotBound` (`1m`, `high`): `kube_persistentvolumeclaim_status_phase{namespace="incidentops", phase=~"Pending|Lost"} == 1`
+- **Deployment & Verification:**
+  ```powershell
+  kubectl apply --dry-run=server -f infrastructure/kubernetes/monitoring/application-prometheus-rules.yaml
+  kubectl apply -f infrastructure/kubernetes/monitoring/application-prometheus-rules.yaml
+  ```
+
+### Step 89 Refinement — Identity Labels & Route Filtering
+- Added `resource_type` (`service`, `pod`, `deployment`, `node`, `pvc`) and `resource_name` labels alongside `source_service` on all 10 rules.
+- `HighHTTPErrorRate` and `HighResponseLatency` now exclude health and metrics endpoints (`route!~"/health.*|/metrics"`) in both numerator and denominator, preserving the `> 0.05 req/s` minimum traffic threshold.
+- `ServiceDown` preserves `job` label on both `up == 0` and `absent(up{namespace="incidentops", job="..."})`; when multiple replicas exist, `up == 0` fires per down target instance.
