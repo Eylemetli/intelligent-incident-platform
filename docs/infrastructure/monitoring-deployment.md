@@ -98,3 +98,25 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
   1. Ensure Prometheus `port-forward` is running on `127.0.0.1:9090`.
   2. Open Grafana at `http://127.0.0.1:3000`, go to **Dashboards → New → Import**.
   3. Upload `infrastructure/grafana/dashboards/incidentops-overview.json`, select the `prometheus` data source for `DS_PROMETHEUS`, and click **Import**.
+
+## Step 88 — Kubernetes Infrastructure Monitoring Dashboard
+- **Dashboard File:** `infrastructure/grafana/dashboards/incidentops-kubernetes.json`
+- **Title & UID:** `IncidentOps - Kubernetes Infrastructure` (`uid: incidentops-kubernetes-infrastructure`), `now-30m`, `30s` refresh, `${DS_PROMETHEUS}` variable.
+- **Validated Panels & Series Counts:**
+  - `Node Ready`: `kube_node_status_condition{condition="Ready", status="true"}` (`1` series)
+  - `Node Pressure Conditions`: `kube_node_status_condition{condition=~"MemoryPressure|DiskPressure|PIDPressure", status="true"}` (`3` series)
+  - `Node Memory Requests / Limits (% Allocatable)`: `sum(kube_pod_container_resource_requests{resource="memory"}) / sum(kube_node_status_allocatable{resource="memory"}) * 100` (`1` series) and limits (`1` series)
+  - `PVC Bound Status (incidentops)`: `kube_persistentvolumeclaim_status_phase{namespace="incidentops", phase="Bound"}` (`1` series)
+  - `Pod Counts by Phase (incidentops)`: `sum by (phase) (kube_pod_status_phase{namespace="incidentops"} == 1)` (`2` series)
+  - `Desired vs Available Deployment Replicas`: `kube_deployment_spec_replicas{namespace="incidentops"}` (`5` series) & `kube_deployment_status_replicas_available{namespace="incidentops"}` (`5` series)
+  - `Container Restart Counts & 15m Increases`: `kube_pod_container_status_restarts_total{namespace="incidentops"}` (`10` series)
+  - `Container CPU Usage`, `Container Memory Working Set`, `Container Memory Usage % of Limits`: use cAdvisor metrics (`container_cpu_usage_seconds_total`, `container_memory_working_set_bytes`). **Known Limitation:** On Docker Desktop Kubernetes, these cAdvisor queries returned `0` series; panels display `NO DATA` rather than fabricating values.
+- **Manual Import:** Import `infrastructure/grafana/dashboards/incidentops-kubernetes.json` in Grafana (`http://127.0.0.1:3000` → **Dashboards → New → Import**) and select the `prometheus` data source.
+
+### Step 88 Fix — Pod-Level cAdvisor Metrics & Node Allocation Accuracy
+- **cAdvisor Finding:** Docker Desktop kubelet cAdvisor exposes pod-level cgroup metrics with `container=""` and `cpu="total"` (6 series in `incidentops`). The previous `container!=""` filter excluded all of them.
+- **Updated Panels (`6` series each in `incidentops`):**
+  - `Pod CPU Usage (incidentops)`: `sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{namespace="incidentops", pod!="", container="", cpu="total"}[5m]))`
+  - `Pod Memory Working Set (incidentops)`: `sum by (namespace, pod) (container_memory_working_set_bytes{namespace="incidentops", pod!="", container=""})`
+  - `Pod Memory Usage % of Limits (incidentops)`: `sum by (namespace, pod) (container_memory_working_set_bytes{namespace="incidentops", pod!="", container=""}) / (sum by (namespace, pod) (kube_pod_container_resource_limits{namespace="incidentops", resource="memory"}) > 0) * 100` (pod-level comparison against summed container limits).
+- **Node Memory Requests / Limits (% Allocatable):** Filtered to active pods (`kube_pod_status_phase{phase!~"Succeeded|Failed"} == 1`), yielding **`50.83%`** requests and **`98.76%`** limits, matching `kubectl describe node docker-desktop` (`1888Mi (50%)` / `3668Mi (98%)`).
