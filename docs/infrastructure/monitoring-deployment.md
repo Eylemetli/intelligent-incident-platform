@@ -146,3 +146,12 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
 - Added `resource_type` (`service`, `pod`, `deployment`, `node`, `pvc`) and `resource_name` labels alongside `source_service` on all 10 rules.
 - `HighHTTPErrorRate` and `HighResponseLatency` now exclude health and metrics endpoints (`route!~"/health.*|/metrics"`) in both numerator and denominator, preserving the `> 0.05 req/s` minimum traffic threshold.
 - `ServiceDown` preserves `job` label on both `up == 0` and `absent(up{namespace="incidentops", job="..."})`; when multiple replicas exist, `up == 0` fires per down target instance.
+
+## Step 90 — Controlled Failure Simulation and Alert Validation
+- **`ServiceDown` Live Test (`order-service`):**
+  - Scaled `deployment/order-service` to `0` at `22:26:28`.
+  - Transitioned to `pending` at `22:27:39` (~71s) and `firing` at `22:28:40` (~61s `for: 1m` duration).
+  - Observed labels: `alertname="ServiceDown"`, `severity="critical"`, `source_service="order-service"`, `resource_type="service"`, `resource_name="order-service"`, `namespace="incidentops"`, `job="order-service"`.
+  - Restored `deployment/order-service` to `1` replica (`22:29:19`); alert cleared to `inactive` at `22:30:09` (~50s).
+- **Deferred Live Tests:** `DeploymentUnavailable` (scaling to 0 sets `desired=0`, and no safe non-destructive readiness-only fault was injected) and `PodRestartDetected` (containers run `runAsNonRoot: true`, `readOnlyRootFilesystem: true`) are deferred; their PromQL expressions are validated (`health=ok`).
+- **Remaining Rules:** `HighCPUUsage`, `HighMemoryUsage`, `HighHTTPErrorRate`, `HighResponseLatency`, `NodeNotReady`, `NodePressure`, and `PersistentVolumeNotBound` are validated (`health=ok`, `state=inactive`) without synthetic stress or destructive node/PVC faults.
