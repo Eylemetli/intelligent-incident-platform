@@ -1,0 +1,38 @@
+# Optional Kubernetes Grafana configuration for environments with sufficient memory (>8 GB RAM).
+# Use with:
+#   helm upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack --version 96.11.2 --namespace monitoring -f infrastructure/kubernetes/monitoring/kube-prometheus-stack-values.yaml -f infrastructure/kubernetes/monitoring/grafana-optional-values.yaml
+grafana:
+  enabled: true
+  replicas: 1
+  deploymentStrategy:
+    type: Recreate
+  admin:
+    existingSecret: grafana-admin-credentials
+    userKey: admin-user
+    passwordKey: admin-password
+  service:
+    type: ClusterIP
+  persistence:
+    enabled: true
+    storageClassName: hostpath
+    accessModes:
+      - ReadWriteOnce
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+  grafana.ini:
+    auth.anonymous:
+      enabled: false
+    users:
+      allow_sign_up: false
+  defaultDashboardsEnabled: false
+  sidecar:
+    dashboards:
+      enabled: false
+    datasources:
+      enabled: false

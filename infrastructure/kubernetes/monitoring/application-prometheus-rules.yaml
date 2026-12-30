@@ -1,0 +1,158 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: incidentops-application-rules
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/part-of: incidentops
+    app.kubernetes.io/component: monitoring
+spec:
+  groups:
+    - name: incidentops.application
+      rules:
+        - alert: ServiceDown
+          expr: |
+            up{namespace="incidentops", job=~"auth-service|order-service|payment-service|incident-service"} == 0
+            or absent(up{namespace="incidentops", job="auth-service"})
+            or absent(up{namespace="incidentops", job="order-service"})
+            or absent(up{namespace="incidentops", job="payment-service"})
+            or absent(up{namespace="incidentops", job="incident-service"})
+          for: 1m
+          labels:
+            severity: critical
+            source_service: "{{ $labels.job }}"
+            resource_type: service
+            resource_name: "{{ $labels.job }}"
+          annotations:
+            summary: "Backend service scrape target is down or missing"
+            description: "Prometheus target {{ $labels.job }} in namespace incidentops is down or absent for more than 1 minute."
+
+        - alert: HighCPUUsage
+          expr: |
+            sum by (namespace, pod) (rate(container_cpu_usage_seconds_total{namespace="incidentops", pod!="", container="", cpu="total"}[5m]))
+            /
+            (sum by (namespace, pod) ((kube_pod_container_resource_limits{namespace="incidentops", resource="cpu"}) * on(namespace, pod) group_left() (kube_pod_status_phase{namespace="incidentops", phase="Running"} == 1)) > 0)
+            > 0.8
+          for: 2m
+          labels:
+            severity: high
+            source_service: "{{ $labels.pod }}"
+            resource_type: pod
+            resource_name: "{{ $labels.pod }}"
+          annotations:
+            summary: "Pod CPU usage above 80% of configured limit"
+            description: "Pod {{ $labels.pod }} in namespace {{ $labels.namespace }} is using more than 80% of its configured CPU limit."
+
+        - alert: HighMemoryUsage
+          expr: |
+            sum by (namespace, pod) (container_memory_working_set_bytes{namespace="incidentops", pod!="", container=""})
+            /
+            (sum by (namespace, pod) ((kube_pod_container_resource_limits{namespace="incidentops", resource="memory"}) * on(namespace, pod) group_left() (kube_pod_status_phase{namespace="incidentops", phase="Running"} == 1)) > 0)
+            > 0.8
+          for: 2m
+          labels:
+            severity: high
+            source_service: "{{ $labels.pod }}"
+            resource_type: pod
+            resource_name: "{{ $labels.pod }}"
+          annotations:
+            summary: "Pod memory working set above 80% of configured limit"
+            description: "Pod {{ $labels.pod }} in namespace {{ $labels.namespace }} is using more than 80% of its configured memory limit."
+
+        - alert: HighHTTPErrorRate
+          expr: |
+            (
+              sum by (service) (rate(http_requests_total{namespace="incidentops", route!~"/health.*|/metrics", status_code=~"5.."}[5m]))
+              /
+              (sum by (service) (rate(http_requests_total{namespace="incidentops", route!~"/health.*|/metrics"}[5m])) > 0.05)
+            ) > 0.05
+          for: 2m
+          labels:
+            severity: high
+            source_service: "{{ $labels.service }}"
+            resource_type: service
+            resource_name: "{{ $labels.service }}"
+          annotations:
+            summary: "High HTTP 5xx error rate detected"
+            description: "Service {{ $labels.service }} has an HTTP 5xx error rate above 5% (excluding health/metrics) for more than 2 minutes."
+
+        - alert: HighResponseLatency
+          expr: |
+            histogram_quantile(0.95, sum by (service, le) (rate(http_request_duration_seconds_bucket{namespace="incidentops", route!~"/health.*|/metrics"}[5m]))) > 2
+            and on(service) (sum by (service) (rate(http_requests_total{namespace="incidentops", route!~"/health.*|/metrics"}[5m])) > 0.05)
+          for: 2m
+          labels:
+            severity: medium
+            source_service: "{{ $labels.service }}"
+            resource_type: service
+            resource_name: "{{ $labels.service }}"
+          annotations:
+            summary: "High P95 HTTP response latency detected"
+            description: "Service {{ $labels.service }} P95 HTTP latency is above 2 seconds (excluding health/metrics) for more than 2 minutes."
+
+    - name: incidentops.kubernetes
+      rules:
+        - alert: PodRestartDetected
+          expr: |
+            sum by (namespace, pod, container) (increase(kube_pod_container_status_restarts_total{namespace="incidentops"}[5m])) > 0
+          for: 0m
+          labels:
+            severity: medium
+            source_service: "{{ $labels.container }}"
+            resource_type: pod
+            resource_name: "{{ $labels.pod }}"
+          annotations:
+            summary: "Pod container restart detected"
+            description: "Container {{ $labels.container }} in pod {{ $labels.pod }} restarted in the last 5 minutes."
+
+        - alert: DeploymentUnavailable
+          expr: |
+            kube_deployment_status_replicas_available{namespace="incidentops"} < kube_deployment_spec_replicas{namespace="incidentops"}
+          for: 1m
+          labels:
+            severity: high
+            source_service: "{{ $labels.deployment }}"
+            resource_type: deployment
+            resource_name: "{{ $labels.deployment }}"
+          annotations:
+            summary: "Deployment has fewer available replicas than desired"
+            description: "Deployment {{ $labels.deployment }} in namespace {{ $labels.namespace }} has unavailable replicas for more than 1 minute."
+
+        - alert: NodeNotReady
+          expr: |
+            kube_node_status_condition{condition="Ready", status!="true"} == 1
+          for: 1m
+          labels:
+            severity: critical
+            source_service: kubernetes-node
+            resource_type: node
+            resource_name: "{{ $labels.node }}"
+          annotations:
+            summary: "Kubernetes node is not ready"
+            description: "Node {{ $labels.node }} Ready condition is false or unknown for more than 1 minute."
+
+        - alert: NodePressure
+          expr: |
+            kube_node_status_condition{condition=~"MemoryPressure|DiskPressure|PIDPressure", status="true"} == 1
+          for: 1m
+          labels:
+            severity: high
+            source_service: kubernetes-node
+            resource_type: node
+            resource_name: "{{ $labels.node }}"
+          annotations:
+            summary: "Kubernetes node pressure condition active"
+            description: "Node {{ $labels.node }} is experiencing {{ $labels.condition }} for more than 1 minute."
+
+        - alert: PersistentVolumeNotBound
+          expr: |
+            kube_persistentvolumeclaim_status_phase{namespace="incidentops", phase=~"Pending|Lost"} == 1
+          for: 1m
+          labels:
+            severity: high
+            source_service: "{{ $labels.persistentvolumeclaim }}"
+            resource_type: pvc
+            resource_name: "{{ $labels.persistentvolumeclaim }}"
+          annotations:
+            summary: "PersistentVolumeClaim is not bound"
+            description: "PVC {{ $labels.persistentvolumeclaim }} in namespace {{ $labels.namespace }} is in Pending or Lost state."
