@@ -171,3 +171,18 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
   ```powershell
   kubectl port-forward --address 127.0.0.1 -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093
   ```
+
+## Step 92 — Final Monitoring Integration and Regression Tests
+- **End-to-End `ServiceDown` Test (`order-service` → Prometheus → Alertmanager):**
+  - `22:56:53` — `deployment/order-service` scaled to `0`.
+  - `22:58:15` — Prometheus `ServiceDown` transitioned to `pending` (~82s).
+  - `22:59:15` — Prometheus `ServiceDown` transitioned to `firing` (~60s `for: 1m`) and propagated to Alertmanager (`status.state=active`, `fingerprint=33b195e98a47e9bd`).
+  - `22:59:16` → `22:59:32` — `deployment/order-service` restored to `1` replica (`1/1 Ready`).
+  - `23:00:12` — Alertmanager active alert cleared (~40s).
+  - `23:00:42` — Prometheus `ServiceDown` cleared to `inactive` (~70s).
+- **Monitoring Phase Completion Checklist:**
+  - [x] Prometheus (`v3.17.0-distroless`), Prometheus Operator, `kube-state-metrics` (`1/1`), Alertmanager (`2/2`) running in `monitoring`.
+  - [x] `16` Prometheus scrape targets UP, `0` DOWN; `10` custom `PrometheusRule` alerts `health=ok`.
+  - [x] Native Windows Grafana (`13.4.1`) connected to Prometheus (`127.0.0.1:9090`) with `IncidentOps - System Overview` and `IncidentOps - Kubernetes Infrastructure` dashboards.
+  - [x] All `incidentops` workloads (`5` Deployments + `postgres-0`) and PVCs (`Bound`) healthy; `http://localhost/api/health` → `200`.
+- **Next Phase (n8n Integration):** Replace `incidentops-local` in `kube-prometheus-stack-values.yaml` with the n8n webhook receiver (`send_resolved: true`) once n8n is deployed.
