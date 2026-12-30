@@ -5,7 +5,42 @@ grafana:
   enabled: false
 
 alertmanager:
-  enabled: false
+  enabled: true
+  service:
+    type: ClusterIP
+  config:
+    global:
+      resolve_timeout: 5m
+    route:
+      receiver: incidentops-local
+      group_by:
+        - alertname
+        - source_service
+      group_wait: 10s
+      group_interval: 30s
+      repeat_interval: 5m
+      routes: []
+    receivers:
+      - name: incidentops-local
+  alertmanagerSpec:
+    replicas: 1
+    retention: 120h
+    resources:
+      requests:
+        cpu: 25m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    storage:
+      volumeClaimTemplate:
+        spec:
+          storageClassName: hostpath
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
 
 nodeExporter:
   enabled: false

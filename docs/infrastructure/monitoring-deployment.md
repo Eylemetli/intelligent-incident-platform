@@ -155,3 +155,19 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
   - Restored `deployment/order-service` to `1` replica (`22:29:19`); alert cleared to `inactive` at `22:30:09` (~50s).
 - **Deferred Live Tests:** `DeploymentUnavailable` (scaling to 0 sets `desired=0`, and no safe non-destructive readiness-only fault was injected) and `PodRestartDetected` (containers run `runAsNonRoot: true`, `readOnlyRootFilesystem: true`) are deferred; their PromQL expressions are validated (`health=ok`).
 - **Remaining Rules:** `HighCPUUsage`, `HighMemoryUsage`, `HighHTTPErrorRate`, `HighResponseLatency`, `NodeNotReady`, `NodePressure`, and `PersistentVolumeNotBound` are validated (`health=ok`, `state=inactive`) without synthetic stress or destructive node/PVC faults.
+
+## Step 91 — Alertmanager Deployment and Configuration
+- **Helm Release:** `kube-prometheus-stack` (`96.11.2`), **Revision 6**, `STATUS: deployed`.
+- **Alertmanager Spec:** `1` replica (`alertmanager-kube-prometheus-stack-alertmanager-0` `2/2 Running`, `0` restarts), `ClusterIP` on port `9093` (`EndpointSlice` `10.1.0.124:9093,8080`), `retention: 120h`, `requests: 25m CPU / 32Mi memory`, `limits: 100m CPU / 128Mi memory`, `1Gi` `hostpath` RWO PVC (`pvc-cb6a0880-08fb-4a56-85d4-d5a114e95e9e`, `Bound`).
+- **Routing & Temporary Receiver:**
+  - `receiver: incidentops-local` (no external notification integration; does not deliver external notifications).
+  - `group_by: ['alertname', 'source_service']`, `group_wait: 10s`, `group_interval: 30s`, `repeat_interval: 5m`, `routes: []`.
+  - Future n8n integration will replace `incidentops-local` with a webhook receiver (`send_resolved: true`) pointing to n8n.
+- **Verification:**
+  - `/-/healthy` → `200`, `/-/ready` → `200`, `/api/v2/status` → `cluster.status=disabled`, `incidentops-local` loaded, `0` active alerts.
+  - Prometheus `/api/v1/alertmanagers` discovered `1` active Alertmanager (`http://10.1.0.124:9093/api/v2/alerts`).
+  - Existing Prometheus PVC (`pvc-4a16fd86-d812-408e-931e-8a782491799d`) and Grafana PVC (`pvc-c6fcd44e-e302-4395-9034-74bf60781dac`) remain `Bound`.
+- **Local Access:**
+  ```powershell
+  kubectl port-forward --address 127.0.0.1 -n monitoring svc/kube-prometheus-stack-alertmanager 9093:9093
+  ```
