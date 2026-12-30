@@ -27,3 +27,28 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
 - **Endpoints:** `/healthz` → `200`, `/healthz/readiness` → `200`, `/` (editor) → `200`.
 - **Persistence:** `pvc/n8n-data` (`pvc-05b993ff-34ee-4b54-aece-305e956f9d49`) remained `Bound` across controlled Pod deletion and recreation. Workflow and credential persistence will be verified after importing real workflows in the next step.
 - **Regression:** All 5 `incidentops` Deployments, `postgres-0`, and `http://localhost/api/health` (`200`) remain healthy.
+
+## Step 94 — Workflow Migration & Credential Preparation
+- **Workflow Inventory:**
+  1. `infrastructure/n8n/workflows/notifications.json` (`Incident Automation - Notifications`, `6` nodes) — **Import 1st**.
+  2. `infrastructure/n8n/workflows/notification-worker.json` (`Incident Automation - Notification Worker`, `13` nodes) — **Import 2nd**; remap `Send Notification` (`Execute Sub-workflow`) to the newly imported `Incident Automation - Notifications` workflow ID.
+  3. `infrastructure/n8n/workflows/alertmanager-webhook.json` (`Incident Automation - Alertmanager Webhook`, `10` nodes) — **Import 3rd**.
+- **Kubernetes URL Migration:** Replaced `http://host.docker.internal:3004` with `http://incident-service.incidentops.svc.cluster.local:3004` in `alertmanager-webhook.json` and `notification-worker.json` (verified `200 OK` from `n8n` pod to `/health/ready`).
+- **Required Credentials (configure manually in n8n UI at `http://localhost:5678`):**
+  - `httpHeaderAuth` (Incident Service): Header Name `X-Service-Key`, Value from `incidentops-secrets` (`INTERNAL_SERVICE_KEY`). Assign to `Send Alert to Incident Service`, `Claim Notification Deliveries`, `Renew Notification Lease`, `Mark Notification As Failed`, `Mark Notification As Sent`.
+  - `httpHeaderAuth` (Alertmanager Webhook): Header Name `X-Webhook-Key`, Value = shared webhook secret. Assign to `Webhook` node in `alertmanager-webhook.json`.
+  - `smtp`: Gmail/SMTP credentials for `Send Incident Email` in `notifications.json`.
+  - `telegramApi`: Telegram Bot Token for `Send Incident Telegram` in `notifications.json`.
+- **Persistence Verification Plan (after user import & credential setup):**
+  1. Delete `n8n` pod (`kubectl delete pod -n automation -l app.kubernetes.io/name=n8n`) and wait for `1/1 Ready`.
+  2. Re-open `http://localhost:5678` and confirm all 3 workflows and credential references remain intact.
+- **Note:** Do not activate or publish workflows yet.
+
+### Step 94 Validation & Resource Optimization
+- **Resource Optimization:** Updated `n8n-deployment.yaml` to `100m` CPU request / `1000m` CPU limit and `384Mi` memory request / `768Mi` memory limit (previous `512Mi` limit caused an `OOMKilled` event with exit code `137`), updated startup/readiness/liveness probes, and set `N8N_RUNNERS_GRANT_TOKEN_TTL=120`.
+- **Migrated Workflows & Subworkflow Mapping:** Imported `Incident Automation - Notifications`, `Incident Automation - Notification Worker` (remapped `Send Notification` subworkflow reference), and `Incident Automation - Alertmanager Webhook` using `http://incident-service.incidentops.svc.cluster.local:3004`.
+- **Manually Configured Credentials:** `IncidentOps Internal Service Key`, `Alertmanager Webhook Key`, `IncidentOps Gmail SMTP`, and `IncidentOps Telegram Bot`.
+- **Observed Persistence Test Results:**
+  - Previous pod `n8n-746c89fd9-6bvhg` (`51m` uptime, `0` restarts) was replaced by `n8n-746c89fd9-vxk9s` (`Running`, `1/1 Ready`, `0` restarts) with rollout completing successfully.
+  - PVC `n8n-data` (`2Gi`, `Bound`) retained the same volume ID; all 3 workflows and credential records remained available after pod recreation and port-forward restart.
+- **Limitations:** Active workflow load testing has not been performed; credential record persistence does not prove successful authentication after restart; actual notification delivery and Alertmanager integration remain pending.

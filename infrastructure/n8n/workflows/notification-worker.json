@@ -24,7 +24,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "http://host.docker.internal:3004/notifications/internal/claim",
+        "url": "http://incident-service.incidentops.svc.cluster.local:3004/notifications/internal/claim",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "options": {
@@ -54,7 +54,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const response = $input.first().json;\nconst deliveries = response.body;\n\n// API response formatını kontrol et\nif (!Array.isArray(deliveries)) {\n  throw new Error('Invalid notification claim response');\n}\n\n// Her bildirimi ayrı bir item olarak döndür\nreturn deliveries.map(delivery => ({\n  json: delivery\n}));"
+        "jsCode": "const response = $input.first().json;\nconst deliveries = response.body;\n\n// API response formatÄ±nÄ± kontrol et\nif (!Array.isArray(deliveries)) {\n  throw new Error('Invalid notification claim response');\n}\n\n// Her bildirimi ayrÄ± bir item olarak dÃ¶ndÃ¼r\nreturn deliveries.map(delivery => ({\n  json: delivery\n}));"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -83,7 +83,7 @@
     {
       "parameters": {
         "method": "POST",
-        "url": "={{ 'http://host.docker.internal:3004/notifications/internal/' + $json.id + '/renew' }}",
+        "url": "={{ 'http://incident-service.incidentops.svc.cluster.local:3004/notifications/internal/' + $json.id + '/renew' }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
@@ -152,7 +152,7 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "// HTTP isteğinden önceki bildirim bilgilerini geri al\nconst delivery = $('Process Notification Deliveries').item.json;\n\nreturn {\n  json: delivery\n};"
+        "jsCode": "// HTTP isteÄŸinden Ã¶nceki bildirim bilgilerini geri al\nconst delivery = $('Process Notification Deliveries').item.json;\n\nreturn {\n  json: delivery\n};"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -232,7 +232,7 @@
     {
       "parameters": {
         "method": "PATCH",
-        "url": "={{ 'http://host.docker.internal:3004/notifications/internal/' + $('Restore Notification Delivery').item.json.id + '/failed' }}",
+        "url": "={{ 'http://incident-service.incidentops.svc.cluster.local:3004/notifications/internal/' + $('Restore Notification Delivery').item.json.id + '/failed' }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
@@ -268,7 +268,7 @@
     {
       "parameters": {
         "method": "PATCH",
-        "url": "={{ 'http://host.docker.internal:3004/notifications/internal/' + $('Restore Notification Delivery').item.json.id + '/sent' }}",
+        "url": "={{ 'http://incident-service.incidentops.svc.cluster.local:3004/notifications/internal/' + $('Restore Notification Delivery').item.json.id + '/sent' }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
@@ -338,7 +338,7 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "const delivery = $('Restore Notification Delivery').item.json;\n\nconst result = {\n  event: 'notification_status_update_failed',\n  deliveryId: delivery.id,\n  channel: delivery.channel,\n  statusCode: $json.statusCode ?? 0,\n  timestamp: new Date().toISOString()\n};\n\n// Hassas bilgileri kaydetmeden hatayı raporla\nconsole.log(JSON.stringify(result));\n\nreturn {\n  json: result\n};"
+        "jsCode": "const delivery = $('Restore Notification Delivery').item.json;\n\nconst result = {\n  event: 'notification_status_update_failed',\n  deliveryId: delivery.id,\n  channel: delivery.channel,\n  statusCode: $json.statusCode ?? 0,\n  timestamp: new Date().toISOString()\n};\n\n// Hassas bilgileri kaydetmeden hatayÄ± raporla\nconsole.log(JSON.stringify(result));\n\nreturn {\n  json: result\n};"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
