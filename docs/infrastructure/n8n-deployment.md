@@ -52,3 +52,8 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
   - Previous pod `n8n-746c89fd9-6bvhg` (`51m` uptime, `0` restarts) was replaced by `n8n-746c89fd9-vxk9s` (`Running`, `1/1 Ready`, `0` restarts) with rollout completing successfully.
   - PVC `n8n-data` (`2Gi`, `Bound`) retained the same volume ID; all 3 workflows and credential records remained available after pod recreation and port-forward restart.
 - **Limitations:** Active workflow load testing has not been performed; credential record persistence does not prove successful authentication after restart; actual notification delivery and Alertmanager integration remain pending.
+
+### Step 95 Finalization — Alertmanager Webhook Integration
+- Updated `infrastructure/n8n/workflows/alertmanager-webhook.json` (`Validate Alert Payload` and `Normalize Alerts`) to read `alert.labels?.source_service ?? alert.labels?.service` while preserving legacy `service` label compatibility.
+- Verified end-to-end Alertmanager → n8n (`X-Webhook-Key`) → Incident Service incident creation and auto-resolution during a controlled `order-service` outage.
+- **Limitations:** Actual email/Telegram delivery, automated remediation, and active-load stability testing remain pending.

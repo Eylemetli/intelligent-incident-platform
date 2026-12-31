@@ -186,3 +186,28 @@ C:\Tools\helm\helm.exe uninstall kube-prometheus-stack --namespace monitoring
   - [x] Native Windows Grafana (`13.4.1`) connected to Prometheus (`127.0.0.1:9090`) with `IncidentOps - System Overview` and `IncidentOps - Kubernetes Infrastructure` dashboards.
   - [x] All `incidentops` workloads (`5` Deployments + `postgres-0`) and PVCs (`Bound`) healthy; `http://localhost/api/health` → `200`.
 - **Next Phase (n8n Integration):** Replace `incidentops-local` in `kube-prometheus-stack-values.yaml` with the n8n webhook receiver (`send_resolved: true`) once n8n is deployed.
+
+## Step 95 — Alertmanager-to-n8n Webhook Integration Preparation
+- **Configuration (`infrastructure/kubernetes/monitoring/kube-prometheus-stack-values.yaml`):**
+  - Replaced `incidentops-local` receiver with `n8n-webhook` (`url: http://n8n.automation.svc.cluster.local:5678/webhook/alertmanager`, `send_resolved: true`).
+  - Configured `http_config.http_headers.X-Webhook-Key.files` pointing to `/etc/alertmanager/secrets/alertmanager-n8n-webhook/webhook-key` (mounted via `alertmanagerSpec.secrets: ["alertmanager-n8n-webhook"]`).
+- **Manual Secret Creation (in `monitoring` namespace, using the same `X-Webhook-Key` configured in n8n):**
+  ```powershell
+  $sec = Read-Host -AsSecureString "Enter X-Webhook-Key"
+  $key = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto([System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+  kubectl create secret generic alertmanager-n8n-webhook -n monitoring --from-literal="webhook-key=$key"
+  Remove-Variable sec, key -ErrorAction SilentlyContinue
+  ```
+- **Manual Helm Upgrade Command (not applied yet):**
+  ```powershell
+  C:\Tools\helm\helm.exe upgrade kube-prometheus-stack prometheus-community/kube-prometheus-stack `
+    --version 96.11.2 --namespace monitoring `
+    -f infrastructure/kubernetes/monitoring/kube-prometheus-stack-values.yaml --wait --timeout 180s
+  ```
+- **Limitations:** Changes are validated via `helm template` only and have not been applied to the running cluster; n8n workflows remain inactive.
+
+### Step 95 Finalization — Observed Integration Results
+- **Deployment:** `alertmanager-n8n-webhook` Secret created in `monitoring`, Helm upgrade applied, and Alertmanager loaded the configuration cleanly.
+- **Auth & Payload Fixes:** Initial `403` (header key mismatch) was resolved by re-entering the matching n8n `X-Webhook-Key` credential; `Validate Alert Payload` and `Normalize Alerts` in `alertmanager-webhook.json` were updated to accept `alert.labels?.source_service ?? alert.labels?.service` (preserving legacy `service` compatibility).
+- **End-to-End Verification:** A controlled `order-service` outage triggered Alertmanager → n8n → IncidentOps incident creation, and restoring `order-service` resolved the incident with no remaining active alerts in Alertmanager UI.
+- **Limitations:** Actual email/Telegram delivery, automated remediation, and active-load stability testing remain pending; not all 10 alert rules have been live-tested.
