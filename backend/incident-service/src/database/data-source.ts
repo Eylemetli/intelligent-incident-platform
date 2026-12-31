@@ -4,6 +4,7 @@ if (__filename.endsWith('.ts')) {
 import { join } from 'node:path';
 import { DataSource } from 'typeorm';
 import { Incident } from '../incidents/entities/incident.entity';
+import { RemediationAttempt } from '../incidents/entities/remediation-attempt.entity';
 import { NotificationDelivery } from '../notifications/entities/notification-delivery.entity';
 
 export default new DataSource({
@@ -13,7 +14,7 @@ export default new DataSource({
     username: process.env.DB_USERNAME,
     password: process.env.DB_PASSWORD,
     database: process.env.DB_DATABASE,
-    entities: [Incident, NotificationDelivery],
+    entities: [Incident, RemediationAttempt, NotificationDelivery],
     migrations: [
         join(
             __dirname,

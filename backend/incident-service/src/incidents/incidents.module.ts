@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 
 import { Incident } from './entities/incident.entity';
+import { RemediationAttempt } from './entities/remediation-attempt.entity';
 import { IncidentsController } from './incidents.controller';
 import { InternalIncidentsController } from './internal-incidents.controller';
 import { IncidentsService } from './incidents.service';
@@ -12,7 +13,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Incident]),
+    TypeOrmModule.forFeature([Incident, RemediationAttempt]),
     AuthModule,
     NotificationsModule,
   ],

@@ -14,6 +14,7 @@ import {
   IncidentStatus,
 } from './entities/incident.entity';
 import { MonitoringAlertStatus } from './enums/monitoring-alert-status.enum';
+import { RemediationAttempt } from './entities/remediation-attempt.entity';
 import { NotificationDelivery } from '../notifications/entities/notification-delivery.entity';
 import { NotificationChannel } from '../notifications/enums/notification-channel.enum';
 import { NotificationEventType } from '../notifications/enums/notification-event-type.enum';
@@ -427,6 +428,8 @@ describe('Incident Service HTTP & Notification Queue Integration', () => {
       .useValue(mockDataSource)
       .overrideProvider(getRepositoryToken(Incident))
       .useValue(mockIncidentRepository)
+      .overrideProvider(getRepositoryToken(RemediationAttempt))
+      .useValue({})
       .overrideProvider(getRepositoryToken(NotificationDelivery))
       .useValue(mockDeliveryRepository)
       .overrideProvider(TypeOrmHealthIndicator)

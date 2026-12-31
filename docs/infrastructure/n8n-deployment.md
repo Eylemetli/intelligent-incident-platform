@@ -140,3 +140,24 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
   # Rollback:
   kubectl rollout undo deployment/n8n -n automation
   ```
+
+## Step 102.3 — Persistent Remediation Records & Migration (Applied and Verified)
+- **Entity & Enums:** `backend/incident-service/src/incidents/entities/remediation-attempt.entity.ts` (`remediation_attempts` table, `RemediationStatus`: `pending`, `running`, `verification_pending`, `succeeded`, `failed`, `skipped`; `RemediationAction`: `deployment_restart`).
+- **Migration:** `backend/incident-service/src/database/migrations/1797300000000-CreateRemediationAttempts.ts` (with `uq_remediation_attempts_idempotency_key`, `uq_remediation_attempts_incident_attempt`, `uq_remediation_attempts_active_target` partial unique index, `chk_remediation_attempts_attempt_positive`, `ON DELETE RESTRICT` FK to `incidents`).
+- **Applied & Verified Results:**
+  - `incident-service` build succeeded; `17/17` Jest suites (`228/228` mocked tests) passed; `incidentops/incident-service:dev` image built.
+  - PostgreSQL backup created outside the repository and verified readable via `pg_restore --list` (full restore not tested).
+  - Migration `CreateRemediationAttempts1797300000000` applied and committed; all `14` columns, enums, constraints, and indexes verified in PostgreSQL.
+  - `11/11` PostgreSQL runtime constraint assertions passed in an isolated `ROLLBACK` transaction; post-test counts: `8` incidents, `24` notification deliveries, `0` remediation attempts.
+  - `incident-service` rollout succeeded (`1/1 Ready`, `0` restarts), `/health/live` → `200`, `/health/ready` → `200` (`1 ms` PostgreSQL response time). A transient database health-check timeout / `503` was observed earlier; subsequent checks succeeded, root cause unconfirmed.
+- **Pending:** Automated remediation remains unimplemented and disabled; n8n workflows remain unpublished; concurrent request testing, cooldown enforcement, remediation APIs, restart execution, and recovery verification are not yet implemented.
+- **Manual Migration & Deployment Commands:**
+  ```powershell
+  docker build -t incidentops/incident-service:dev -f backend/incident-service/Dockerfile backend/incident-service
+  kubectl delete job incident-migration -n incidentops --ignore-not-found
+  kubectl apply -f infrastructure/kubernetes/backend/incident-migration-job.yaml
+  kubectl wait --for=condition=complete job/incident-migration -n incidentops --timeout=60s
+  kubectl exec -n incidentops postgres-0 -- psql -U incident_user -d incident_management_db -c "\d remediation_attempts"
+  kubectl rollout restart deployment/incident-service -n incidentops
+  kubectl rollout status deployment/incident-service -n incidentops --timeout=90s
+  ```
