@@ -90,3 +90,10 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
   - `aynı yaşam döngüsünde çözülmeden sonra gelen geç firing alarmı incidenti yeniden açmamalı`
   - (Existing tests in `incidents.service.spec.ts` already cover `firing öncesinde resolved gelirse resolved incident oluşturmalı` and `eşzamanlı resolved bildirimlerinde ilk çözülme tarihi korunmalı`.)
   - Updated Incident Service test count: **`16` suites, `224/224` passed**.
+
+## Steps 99 & 100 — Live Gmail & Telegram Notification Integration
+- **Gmail SMTP:** Gmail SMTP credential configured; runtime sender and recipient addresses set in `Send Incident Email`. Isolated synthetic test succeeded (`250 2.0.0 OK`, `1` accepted, `0` rejected, inbox delivery confirmed); temporary pinned test data removed.
+- **Telegram:** Telegram Chat ID configured in `Send Incident Telegram`; `Incident Automation - Notifications` sub-workflow published.
+- **Stale Sub-Workflow Reference Troubleshooting:** Initial manual `Notification Worker` execution claimed `5` deliveries but failed with `Workflow does not exist` when invoking `Send Notification`. Reselecting `Incident Automation - Notifications` in the `Send Notification` (`Execute Sub-workflow`) node and saving resolved the reference.
+- **Live Delivery & Scheduling:** Subsequent manual execution and published `Notification Worker` (`10s` schedule) delivered real Gmail and Telegram messages, transitioning queued opening and resolution notifications to `sent` with populated delivery timestamps while retaining retry eligibility for failed deliveries. IncidentOps notification UI refreshed automatically.
+- **Limitations:** External notification delivery remains at-least-once (duplicates can occur if a provider accepts a message but persisting `sent` fails); long-duration active-load stability and real PostgreSQL concurrency testing remain pending.
