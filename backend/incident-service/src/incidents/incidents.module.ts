@@ -6,6 +6,7 @@ import { RemediationAttempt } from './entities/remediation-attempt.entity';
 import { IncidentsController } from './incidents.controller';
 import { InternalIncidentsController } from './internal-incidents.controller';
 import { IncidentsService } from './incidents.service';
+import { RemediationPolicyService } from './remediation-policy.service';
 import { AuthModule } from '../auth/auth.module';
 import { InternalServiceGuard } from '../auth/guards/internal-service.guard';
 import { MonitoringAlertsController } from './monitoring-alerts.controller';
@@ -24,6 +25,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
   ],
   providers: [
     IncidentsService,
+    RemediationPolicyService,
     InternalServiceGuard,
   ],
 })
