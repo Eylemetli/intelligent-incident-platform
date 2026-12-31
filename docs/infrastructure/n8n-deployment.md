@@ -97,3 +97,27 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
 - **Stale Sub-Workflow Reference Troubleshooting:** Initial manual `Notification Worker` execution claimed `5` deliveries but failed with `Workflow does not exist` when invoking `Send Notification`. Reselecting `Incident Automation - Notifications` in the `Send Notification` (`Execute Sub-workflow`) node and saving resolved the reference.
 - **Live Delivery & Scheduling:** Subsequent manual execution and published `Notification Worker` (`10s` schedule) delivered real Gmail and Telegram messages, transitioning queued opening and resolution notifications to `sent` with populated delivery timestamps while retaining retry eligibility for failed deliveries. IncidentOps notification UI refreshed automatically.
 - **Limitations:** External notification delivery remains at-least-once (duplicates can occur if a provider accepts a message but persisting `sent` fails); long-duration active-load stability and real PostgreSQL concurrency testing remain pending.
+
+## Step 101 — Least-Privilege Kubernetes RBAC (Prepared, Not Applied)
+- **Manifest:** `infrastructure/kubernetes/automation/n8n-remediation-rbac.yaml`
+  - `ServiceAccount/n8n-remediation` (`automation`, `automountServiceAccountToken: false`).
+  - `Role/n8n-deployment-restart` (`incidentops`): `apps/deployments` `get`, `patch` restricted via `resourceNames` to `auth-service`, `order-service`, `payment-service`, `incident-service`.
+  - `RoleBinding/n8n-remediation-restart` (`incidentops`): binds `n8n-deployment-restart` to `ServiceAccount/n8n-remediation` (`automation`).
+- **Projected Token & CA Design:** Mount a short-lived `projected` ServiceAccount token (`expirationSeconds: 600`) and cluster CA (`/var/run/secrets/kubernetes.io/serviceaccount/ca.crt`) only when remediation is enabled; never create permanent token Secrets or store tokens in workflow JSON.
+- **Security Limitation:** Kubernetes RBAC cannot restrict `patch` to only `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]`; strict target allowlisting and request construction are required.
+- **Manual Deployment & Verification Commands:**
+  ```powershell
+  kubectl apply --dry-run=server -f infrastructure/kubernetes/automation/n8n-remediation-rbac.yaml
+  kubectl apply -f infrastructure/kubernetes/automation/n8n-remediation-rbac.yaml
+  kubectl auth can-i patch deployments/order-service -n incidentops --as=system:serviceaccount:automation:n8n-remediation
+  kubectl auth can-i get secrets -n incidentops --as=system:serviceaccount:automation:n8n-remediation
+  # Rollback:
+  kubectl delete -f infrastructure/kubernetes/automation/n8n-remediation-rbac.yaml
+  ```
+
+### Step 101 Finalization — Applied RBAC & Authorization Verification
+- **Applied Resources:** `ServiceAccount/n8n-remediation` (`automation`, `SECRETS=0`), `Role/n8n-deployment-restart` (`incidentops`), and `RoleBinding/n8n-remediation-restart` (`incidentops`).
+- **Authorization Checks (`kubectl auth can-i`):**
+  - `8/8` positive checks passed (`get` and `patch` on `auth-service`, `order-service`, `payment-service`, `incident-service`).
+  - `10/10` negative checks returned `no` (Secret access, Pod deletion, `frontend` patch, PostgreSQL StatefulSet patch, Deployment deletion/creation, `scale` subresource patch, RoleBinding creation, `monitoring` Deployment patch, and namespace deletion with expected non-namespace-scoped warning).
+- **Status & Limitations:** RBAC resources are applied and verified, but `n8n-remediation` is not yet attached to `n8n` and automated remediation is not enabled; `patch` cannot be restricted to restart annotations by RBAC alone.

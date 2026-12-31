@@ -1,0 +1,51 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: n8n-remediation
+  namespace: automation
+  labels:
+    app.kubernetes.io/name: n8n-remediation
+    app.kubernetes.io/part-of: incidentops
+    app.kubernetes.io/component: automation
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: n8n-deployment-restart
+  namespace: incidentops
+  labels:
+    app.kubernetes.io/name: n8n-remediation
+    app.kubernetes.io/part-of: incidentops
+    app.kubernetes.io/component: automation
+rules:
+  - apiGroups:
+      - apps
+    resources:
+      - deployments
+    resourceNames:
+      - auth-service
+      - order-service
+      - payment-service
+      - incident-service
+    verbs:
+      - get
+      - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: n8n-remediation-restart
+  namespace: incidentops
+  labels:
+    app.kubernetes.io/name: n8n-remediation
+    app.kubernetes.io/part-of: incidentops
+    app.kubernetes.io/component: automation
+subjects:
+  - kind: ServiceAccount
+    name: n8n-remediation
+    namespace: automation
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: n8n-deployment-restart

@@ -38,3 +38,8 @@ kubectl delete -f infrastructure/kubernetes/network/application-network-policies
 
 ## 4. Future Monitoring & Automation Requirements
 - When Prometheus, Alertmanager, and n8n are deployed, add narrowly scoped `NetworkPolicy` rules for Prometheus scraping (`/metrics` on backend pods), Alertmanager → n8n webhook, and n8n → `incident-service` (`3004`).
+
+## 5. Automated Remediation RBAC (Step 101 — Prepared, Not Applied)
+- `infrastructure/kubernetes/automation/n8n-remediation-rbac.yaml` defines `ServiceAccount/n8n-remediation` (`automation`), `Role/n8n-deployment-restart` (`incidentops`, `get`/`patch` on `apps/deployments` restricted to `auth-service`, `order-service`, `payment-service`, `incident-service`), and `RoleBinding/n8n-remediation-restart`.
+- No Secret access, Pod deletion, Deployment creation/deletion, scaling subresources, or cluster-wide permissions are granted.
+- **Applied & Verified:** `n8n-remediation-rbac.yaml` is applied (`SECRETS=0`); `8/8` positive `kubectl auth can-i` checks (`get`/`patch` on the 4 backend Deployments) passed and `10/10` negative checks returned `no`. `n8n-remediation` is not yet attached to `n8n` and automated remediation remains disabled.
