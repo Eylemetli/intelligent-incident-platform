@@ -121,3 +121,22 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
   - `8/8` positive checks passed (`get` and `patch` on `auth-service`, `order-service`, `payment-service`, `incident-service`).
   - `10/10` negative checks returned `no` (Secret access, Pod deletion, `frontend` patch, PostgreSQL StatefulSet patch, Deployment deletion/creation, `scale` subresource patch, RoleBinding creation, `monitoring` Deployment patch, and namespace deletion with expected non-namespace-scoped warning).
 - **Status & Limitations:** RBAC resources are applied and verified, but `n8n-remediation` is not yet attached to `n8n` and automated remediation is not enabled; `patch` cannot be restricted to restart annotations by RBAC alone.
+
+## Step 102.2 — ServiceAccount & Projected Token Integration (Applied & Verified)
+- **Configuration (`infrastructure/kubernetes/automation/n8n-deployment.yaml`):**
+  - Attached `serviceAccountName: n8n-remediation` while preserving `automountServiceAccountToken: false`.
+  - Added read-only `projected` volume `kube-api-access` (`defaultMode: 0440`) mounted at `/var/run/secrets/kubernetes.io/serviceaccount`:
+    - `serviceAccountToken` (`path: token`, `expirationSeconds: 600`, automatically rotated by kubelet).
+    - `configMap` `kube-root-ca.crt` (`key: ca.crt`, `path: ca.crt`) for TLS verification.
+- **Status & Verification:** Applied to the cluster; `n8n` rollout succeeded, `n8n-remediation` ServiceAccount is attached, projected `token` and `ca.crt` files are readable, authenticated Kubernetes API `GET` returned `HTTP 200` with TLS verification enabled, and final RBAC spot checks passed. Automated remediation remains unimplemented and disabled.
+- **Manual PowerShell Validation & Rollback Commands:**
+  ```powershell
+  kubectl apply -f infrastructure/kubernetes/automation/n8n-deployment.yaml
+  kubectl rollout status deployment/n8n -n automation --timeout=120s
+  kubectl get pod -n automation -l app.kubernetes.io/name=n8n -o jsonpath="{.items[0].spec.serviceAccountName}"
+  kubectl exec -n automation deployment/n8n -- ls -la /var/run/secrets/kubernetes.io/serviceaccount/token /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+  # Read-only API check without printing token:
+  kubectl exec -n automation deployment/n8n -- node -e "const fs=require('fs'),https=require('https');const tok=fs.readFileSync('/var/run/secrets/kubernetes.io/serviceaccount/token','utf8').trim();const ca=fs.readFileSync('/var/run/secrets/kubernetes.io/serviceaccount/ca.crt');https.get('https://kubernetes.default.svc/apis/apps/v1/namespaces/incidentops/deployments/order-service',{ca,headers:{Authorization:'Bearer '+tok}},r=>console.log('K8S_API_GET:',r.statusCode));"
+  # Rollback:
+  kubectl rollout undo deployment/n8n -n automation
+  ```
