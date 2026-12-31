@@ -57,3 +57,9 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
 - Updated `infrastructure/n8n/workflows/alertmanager-webhook.json` (`Validate Alert Payload` and `Normalize Alerts`) to read `alert.labels?.source_service ?? alert.labels?.service` while preserving legacy `service` label compatibility.
 - Verified end-to-end Alertmanager → n8n (`X-Webhook-Key`) → Incident Service incident creation and auto-resolution during a controlled `order-service` outage.
 - **Limitations:** Actual email/Telegram delivery, automated remediation, and active-load stability testing remain pending.
+
+## Step 96 — Alert Validation, Normalization & Severity Verification
+- **Test Suite:** `infrastructure/n8n/tests/alertmanager-webhook.test.mjs` (executes the exact `Validate Alert Payload` and `Normalize Alerts` `jsCode` from `alertmanager-webhook.json` with a mocked `$input`).
+- **Command:** `node infrastructure/n8n/tests/alertmanager-webhook.test.mjs`
+- **Results:** `23/23` passed (`0` failed), covering all 10 Prometheus alert types (`ServiceDown`, `HighCPUUsage`, `HighMemoryUsage`, `HighHTTPErrorRate`, `HighResponseLatency`, `PodRestartDetected`, `DeploymentUnavailable`, `NodeNotReady`, `NodePressure`, `PersistentVolumeNotBound`), `firing`/`resolved` states, zero-value `endsAt`, `source_service` vs legacy `service` precedence, and invalid payload rejections (`valid: false`).
+- **Limitations:** `resource_type` and `resource_name` are not forwarded in the current Incident Service DTO (`CreateMonitoringAlertDto`), which is preserved without schema expansion.
