@@ -26,6 +26,10 @@ export enum RemediationAction {
 
 @Entity('remediation_attempts')
 @Check('chk_remediation_attempts_attempt_positive', '"attempt_number" > 0')
+@Check(
+    'chk_remediation_attempts_claim_token_hash_format',
+    `"claim_token_hash" IS NULL OR "claim_token_hash" ~ '^[0-9a-f]{64}$'`,
+)
 @Index('uq_remediation_attempts_idempotency_key', ['idempotencyKey'], {
     unique: true,
 })
@@ -77,6 +81,15 @@ export class RemediationAttempt {
 
     @Column({ name: 'failure_reason', type: 'text', nullable: true })
     failureReason: string | null;
+
+    @Column({ name: 'claim_token_hash', type: 'varchar', length: 64, nullable: true, select: false })
+    claimTokenHash: string | null;
+
+    @Column({ name: 'lease_expires_at', type: 'timestamptz', nullable: true })
+    leaseExpiresAt: Date | null;
+
+    @Column({ name: 'failure_code', type: 'varchar', length: 64, nullable: true })
+    failureCode: string | null;
 
     @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
     createdAt: Date;

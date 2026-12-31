@@ -4,6 +4,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { Incident } from './incidents/entities/incident.entity';
+import { RemediationAttempt } from './incidents/entities/remediation-attempt.entity';
 import { IncidentsModule } from './incidents/incidents.module';
 import { HealthModule } from './health/health.module';
 import { MetricsModule } from './metrics/metrics.module';
@@ -31,7 +32,7 @@ import { remediationConfig } from './config/remediation.config';
         username: configService.getOrThrow<string>('DB_USERNAME'),
         password: configService.getOrThrow<string>('DB_PASSWORD'),
         database: configService.getOrThrow<string>('DB_DATABASE'),
-        entities: [Incident, NotificationDelivery],
+        entities: [Incident, RemediationAttempt, NotificationDelivery],
         synchronize: false,
       }),
     }),
