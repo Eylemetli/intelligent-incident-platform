@@ -73,3 +73,20 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
 - **Limitations:** These Jest runs are mocked unit/integration tests rather than live PostgreSQL database integration tests; live end-to-end `firing` → `resolved` behavior was previously verified in Step 95 during the controlled `order-service` outage.
 - **Frontend Status Mapping:** `frontend/src/features/incidents/__tests__/incidents.test.tsx` verifies `"open"` (`"Açık"`) and `"resolved"` (hides `"Çözüldü İşaretle"`).
 - **Missing Backend Unit Test Coverage (explicitly noted):** `incidents.service.spec.ts` and `incidents.integration.spec.ts` do not currently have dedicated unit tests for (1) a new outage after a previous resolution, (2) a `resolved` alert arriving before `firing`, or (3) a late `firing` alert arriving after resolution of the same lifecycle.
+
+## Step 98 — Alert Deduplication & Notification Delivery Verification
+- **Incident Service Full Test Suite:**
+  - Command: `pnpm --dir backend/incident-service test`
+  - Results: `16` suites passed, **`222/222` tests passed** (mocked unit/integration tests, including `notifications.service.spec.ts` and `notifications.controller.spec.ts`).
+- **n8n Normalization Tests:** `node infrastructure/n8n/tests/alertmanager-webhook.test.mjs` → `23/23` passed.
+- **Verified Contracts (via unit tests & static inspection):**
+  - **Severity Routing:** `low` → no notification; `medium` → `email`; `high` / `critical` → `email` + `telegram`.
+  - **Delivery Lifecycle:** `pending` → `processing` (lease-based claim & renewal) → `sent` / `failed` with retry scheduling, max attempts, expired lease recovery, stale lease rejection, and resolution notifications waiting for opening notification.
+- **Limitations:**
+  - External notification delivery is **at-least-once** (not exactly-once): if an external provider (SMTP/Telegram) accepts a message but persisting `sent` fails, a duplicate delivery can occur on retry.
+  - Real PostgreSQL concurrency and live Notification Worker / SMTP / Telegram execution were not run in this step.
+- **Step 98 Regression Tests Added (`incidents.service.spec.ts`):**
+  - `aynı fingerprint fakat farklı startsAt ile gelen yeni kesinti için yeni incident oluşturmalı`
+  - `aynı yaşam döngüsünde çözülmeden sonra gelen geç firing alarmı incidenti yeniden açmamalı`
+  - (Existing tests in `incidents.service.spec.ts` already cover `firing öncesinde resolved gelirse resolved incident oluşturmalı` and `eşzamanlı resolved bildirimlerinde ilk çözülme tarihi korunmalı`.)
+  - Updated Incident Service test count: **`16` suites, `224/224` passed**.

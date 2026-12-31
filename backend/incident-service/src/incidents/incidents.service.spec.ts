@@ -1328,5 +1328,56 @@ describe('IncidentsService', () => {
                 ),
             ).rejects.toBe(unexpectedError);
         });
+
+        it('aynı fingerprint fakat farklı startsAt ile gelen yeni kesinti için yeni incident oluşturmalı', async () => {
+            const newOutageDto = makeMonitoringAlert({
+                status: MonitoringAlertStatus.FIRING,
+                startsAt: '2026-12-05T16:00:00Z',
+            });
+            const newIncident = makeIncident({
+                id: 'inc-new-outage',
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.OPEN,
+                alertFingerprint: newOutageDto.fingerprint,
+                alertStartsAt: new Date(newOutageDto.startsAt),
+            });
+
+            repository.findOne.mockResolvedValueOnce(null);
+            repository.create.mockReturnValueOnce(newIncident);
+            repository.save.mockResolvedValueOnce(newIncident);
+
+            const result = await service.processMonitoringAlert(newOutageDto);
+
+            expect(result.id).toBe('inc-new-outage');
+            expect(result.status).toBe(IncidentStatus.OPEN);
+            expect(repository.save).toHaveBeenCalledTimes(1);
+            expect(notificationsService.createDeliveries).toHaveBeenCalledWith(
+                newIncident,
+                NotificationEventType.OPENED,
+                entityManager,
+            );
+        });
+
+        it('aynı yaşam döngüsünde çözülmeden sonra gelen geç firing alarmı incidenti yeniden açmamalı', async () => {
+            const lateFiringDto = makeMonitoringAlert({
+                status: MonitoringAlertStatus.FIRING,
+                startsAt: '2026-12-05T15:00:00Z',
+            });
+            const alreadyResolved = makeIncident({
+                source: IncidentSource.MONITORING,
+                status: IncidentStatus.RESOLVED,
+                resolvedAt: new Date('2026-12-05T15:10:00Z'),
+                alertFingerprint: lateFiringDto.fingerprint,
+                alertStartsAt: new Date(lateFiringDto.startsAt),
+            });
+
+            repository.findOne.mockResolvedValueOnce(alreadyResolved);
+
+            const result = await service.processMonitoringAlert(lateFiringDto);
+
+            expect(result.status).toBe(IncidentStatus.RESOLVED);
+            expect(repository.save).not.toHaveBeenCalled();
+            expect(notificationsService.createDeliveries).not.toHaveBeenCalled();
+        });
     });
 });
