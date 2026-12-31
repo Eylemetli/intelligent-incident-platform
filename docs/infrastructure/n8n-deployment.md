@@ -63,3 +63,13 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
 - **Command:** `node infrastructure/n8n/tests/alertmanager-webhook.test.mjs`
 - **Results:** `23/23` passed (`0` failed), covering all 10 Prometheus alert types (`ServiceDown`, `HighCPUUsage`, `HighMemoryUsage`, `HighHTTPErrorRate`, `HighResponseLatency`, `PodRestartDetected`, `DeploymentUnavailable`, `NodeNotReady`, `NodePressure`, `PersistentVolumeNotBound`), `firing`/`resolved` states, zero-value `endsAt`, `source_service` vs legacy `service` precedence, and invalid payload rejections (`valid: false`).
 - **Limitations:** `resource_type` and `resource_name` are not forwarded in the current Incident Service DTO (`CreateMonitoringAlertDto`), which is preserved without schema expansion.
+
+## Step 97 — Automatic Incident Creation & Resolution Lifecycle Verification
+- **Incident Service Unit & Mocked Integration Tests:**
+  - Command: `pnpm --dir backend/incident-service test -- --testPathPatterns="monitoring-alerts|incidents"`
+  - Results: `3` suites passed, **`52/52` tests passed** (`incidents.controller.spec.ts`, `incidents.service.spec.ts`, `incidents.integration.spec.ts` — mocked TypeORM/unit tests).
+  - Verified lifecycle contract: `firing` alert creates an `open` `monitoring` incident; matching `resolved` alert updates it to `resolved` with `resolvedAt` populated; `alertName`, `sourceService`, `severity`, `fingerprint`, and `startsAt` are preserved; independent alerts create separate incidents; missing/invalid `X-Service-Key` is rejected (`401`).
+- **n8n Normalization Tests (Step 96):** `node infrastructure/n8n/tests/alertmanager-webhook.test.mjs` → `23/23` passed.
+- **Limitations:** These Jest runs are mocked unit/integration tests rather than live PostgreSQL database integration tests; live end-to-end `firing` → `resolved` behavior was previously verified in Step 95 during the controlled `order-service` outage.
+- **Frontend Status Mapping:** `frontend/src/features/incidents/__tests__/incidents.test.tsx` verifies `"open"` (`"Açık"`) and `"resolved"` (hides `"Çözüldü İşaretle"`).
+- **Missing Backend Unit Test Coverage (explicitly noted):** `incidents.service.spec.ts` and `incidents.integration.spec.ts` do not currently have dedicated unit tests for (1) a new outage after a previous resolution, (2) a `resolved` alert arriving before `firing`, or (3) a late `firing` alert arriving after resolution of the same lifecycle.
