@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { IncidentSeverity, IncidentSource, IncidentStatus } from './entities/incident.entity';
 import { RemediationAction, RemediationStatus } from './entities/remediation-attempt.entity';
 import { RemediationPolicyService } from './remediation-policy.service';
@@ -76,6 +77,8 @@ describe('RemediationsService', () => {
             andWhere: jest.fn().mockReturnThis(),
             orderBy: jest.fn().mockReturnThis(),
             select: jest.fn().mockReturnThis(),
+            addSelect: jest.fn().mockReturnThis(),
+            setLock: jest.fn().mockReturnThis(),
             getOne: jest.fn().mockResolvedValue(null),
             getRawOne: jest.fn().mockResolvedValue({ maxAttempt: 0 }),
         };
@@ -268,5 +271,145 @@ describe('RemediationsService', () => {
         });
         expect(res.authorized).toBe(false);
         expect(res.code).toBe('CONCURRENCY_CONFLICT');
+    });
+
+    it('claims pending attempt, persists SHA-256 hash, and returns one-time plaintext token', async () => {
+        const { service, remRepo, remQb } = makeHarness(true);
+        const attemptId = '550e8400-e29b-41d4-a716-446655440010';
+        const pendingAttempt = {
+            id: attemptId,
+            incidentId: incId,
+            targetService: 'order-service',
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            status: RemediationStatus.PENDING,
+            attemptNumber: 1,
+        };
+        remRepo.findOne.mockResolvedValueOnce(pendingAttempt);
+        remQb.getOne.mockResolvedValueOnce({ ...pendingAttempt });
+
+        const res = await service.claim({ attemptId, evidence: makeEvidence() });
+
+        expect(res.claimed).toBe(true);
+        if (!res.claimed) {
+            throw new Error('Expected claim to succeed');
+        }
+        expect(res.code).toBe('CLAIMED');
+        expect(res.claimToken).toMatch(/^[0-9a-f]{64}$/);
+        expect(res.attempt.status).toBe(RemediationStatus.RUNNING);
+        expect((res.attempt as any).claimTokenHash).toBeUndefined();
+
+        const savedArg = remRepo.save.mock.calls[0][0];
+        const expectedHash = createHash('sha256').update(res.claimToken).digest('hex');
+        expect(savedArg.claimTokenHash).toBe(expectedHash);
+    });
+
+    it('rejects claim when disabled or attempt is not pending', async () => {
+        const attemptId = '550e8400-e29b-41d4-a716-446655440010';
+        const disabled = makeHarness(false);
+        expect((await disabled.service.claim({ attemptId, evidence: makeEvidence() })).code).toBe('REMEDIATION_DISABLED');
+
+        const { service, remRepo, remQb } = makeHarness(true);
+        const runningAttempt = {
+            id: attemptId,
+            incidentId: incId,
+            targetService: 'order-service',
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            status: RemediationStatus.RUNNING,
+        };
+        remRepo.findOne.mockResolvedValueOnce(runningAttempt);
+        remQb.getOne.mockResolvedValueOnce(runningAttempt);
+        expect((await service.claim({ attemptId, evidence: makeEvidence() })).code).toBe('INVALID_STATE');
+    });
+
+    it('records PATCH acceptance, definitive failure, and ambiguous outcome with token verification', async () => {
+        const attemptId = '550e8400-e29b-41d4-a716-446655440010';
+        const token = 'a'.repeat(64);
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+
+        const { service, remQb } = makeHarness(true);
+        expect((await service.reportAccepted({ attemptId, claimToken: 'wrong' })).code).toBe('INVALID_REQUEST');
+
+        remQb.getOne.mockResolvedValueOnce({
+            id: attemptId,
+            incidentId: incId,
+            targetService: 'order-service',
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            status: RemediationStatus.RUNNING,
+            claimTokenHash: tokenHash,
+        });
+        expect((await service.reportAccepted({ attemptId, claimToken: 'b'.repeat(64) })).code).toBe('INVALID_CLAIM_TOKEN');
+
+        remQb.getOne.mockResolvedValueOnce({
+            id: attemptId,
+            incidentId: incId,
+            targetService: 'order-service',
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            status: RemediationStatus.RUNNING,
+            claimTokenHash: tokenHash,
+        });
+        const accepted = await service.reportAccepted({ attemptId, claimToken: token });
+        expect(accepted.recorded).toBe(true);
+        expect(accepted.code).toBe('PATCH_ACCEPTED');
+        expect(accepted.attempt?.status).toBe(RemediationStatus.VERIFICATION_PENDING);
+        expect(accepted.attempt?.completedAt).toBeUndefined();
+
+        remQb.getOne.mockResolvedValueOnce({
+            id: attemptId,
+            incidentId: incId,
+            targetService: 'order-service',
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            status: RemediationStatus.RUNNING,
+            claimTokenHash: tokenHash,
+        });
+        const ambig = await service.reportAmbiguous({
+            attemptId,
+            claimToken: token,
+            failureCode: 'K8S_REQUEST_TIMEOUT',
+        });
+        expect(ambig.recorded).toBe(true);
+        expect(ambig.code).toBe('AMBIGUOUS_OUTCOME_RECORDED');
+        expect(ambig.attempt?.status).toBe(RemediationStatus.RUNNING);
+
+        remQb.getOne.mockResolvedValueOnce({
+            id: attemptId,
+            incidentId: incId,
+            targetService: 'order-service',
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            status: RemediationStatus.RUNNING,
+            failureCode: 'K8S_REQUEST_TIMEOUT',
+            claimTokenHash: tokenHash,
+        });
+        expect((await service.reportFailed({ attemptId, claimToken: token, failureCode: 'K8S_FORBIDDEN' })).code).toBe('OUTCOME_CONFLICT');
+    });
+
+    it('transitions running attempt to failed with server-controlled description', async () => {
+        const attemptId = '550e8400-e29b-41d4-a716-446655440010';
+        const token = 'a'.repeat(64);
+        const tokenHash = createHash('sha256').update(token).digest('hex');
+        const { service, remRepo, remQb } = makeHarness(true);
+
+        remQb.getOne.mockResolvedValueOnce({
+            id: attemptId,
+            incidentId: incId,
+            targetService: 'order-service',
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            status: RemediationStatus.RUNNING,
+            claimTokenHash: tokenHash,
+        });
+
+        const res = await service.reportFailed({
+            attemptId,
+            claimToken: token,
+            failureCode: 'K8S_FORBIDDEN',
+        });
+
+        expect(res.recorded).toBe(true);
+        expect(res.code).toBe('DEFINITIVE_FAILURE_RECORDED');
+        expect(res.attempt?.status).toBe(RemediationStatus.FAILED);
+        expect(res.attempt?.completedAt).toBeInstanceOf(Date);
+        expect(res.attempt?.failureCode).toBe('K8S_FORBIDDEN');
+        expect(remRepo.save.mock.calls[0][0].failureReason).toBe(
+            'Kubernetes API rejected the request as forbidden.',
+        );
     });
 });

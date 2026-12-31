@@ -1,3 +1,4 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { DataSource, In, Not } from 'typeorm';
 import { remediationConfig, type RemediationConfig } from '../config/remediation.config';
@@ -8,19 +9,39 @@ import {
     RemediationStatus,
 } from './entities/remediation-attempt.entity';
 import { RemediationPolicyService } from './remediation-policy.service';
-import type {
-    AuthorizeRemediationInput,
-    RemediationAuthorizationResult,
-    SafeRemediationAttempt,
+import {
+    ALLOWED_AMBIGUOUS_FAILURE_CODES,
+    ALLOWED_DEFINITIVE_FAILURE_CODES,
+    type AuthorizeRemediationInput,
+    type ClaimRemediationInput,
+    type ClaimRemediationResult,
+    type RemediationAuthorizationResult,
+    type RemediationOutcomeResult,
+    type ReportAcceptedInput,
+    type ReportAmbiguousInput,
+    type ReportFailedInput,
+    type SafeRemediationAttempt,
 } from './remediations.types';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const HEX64_REGEX = /^[0-9a-f]{64}$/;
 const ALLOWED_TARGETS = new Set(['auth-service', 'order-service', 'payment-service']);
 const ACTIVE_STATUSES = [
     RemediationStatus.PENDING,
     RemediationStatus.RUNNING,
     RemediationStatus.VERIFICATION_PENDING,
 ];
+
+const FAILURE_DESCRIPTIONS: Record<string, string> = {
+    PRE_EXECUTION_VALIDATION_FAILED: 'Pre-execution validation failed before Kubernetes API request.',
+    K8S_FORBIDDEN: 'Kubernetes API rejected the request as forbidden.',
+    K8S_NOT_FOUND: 'Target Kubernetes deployment was not found.',
+    K8S_CONFLICT_PRECONDITION: 'Kubernetes API rejected the request due to a precondition conflict.',
+    K8S_BAD_REQUEST: 'Kubernetes API rejected the request as malformed.',
+    K8S_REQUEST_TIMEOUT: 'Kubernetes API request timed out with unknown execution outcome.',
+    K8S_CONNECTION_ERROR: 'Kubernetes API connection was interrupted with unknown execution outcome.',
+    K8S_UNKNOWN_OUTCOME: 'Kubernetes API returned an unknown execution outcome.',
+};
 
 @Injectable()
 export class RemediationsService {
@@ -262,6 +283,356 @@ export class RemediationsService {
         }
     }
 
+    async claim(input: ClaimRemediationInput): Promise<ClaimRemediationResult> {
+        if (!this.config.enabled) {
+            return {
+                claimed: false,
+                code: 'REMEDIATION_DISABLED',
+                reason: 'Automated remediation is disabled.',
+            };
+        }
+
+        if (!input || typeof input.attemptId !== 'string' || !UUID_REGEX.test(input.attemptId) || !input.evidence) {
+            return {
+                claimed: false,
+                code: 'INVALID_REQUEST',
+                reason: 'Invalid remediation claim request.',
+            };
+        }
+
+        const normalizedAttemptId = input.attemptId.trim().toLowerCase();
+        const initial = await this.dataSource
+            .getRepository(RemediationAttempt)
+            .findOne({ where: { id: normalizedAttemptId } });
+
+        if (!initial) {
+            return {
+                claimed: false,
+                code: 'ATTEMPT_NOT_FOUND',
+                reason: 'Remediation attempt not found.',
+            };
+        }
+
+        if (!ALLOWED_TARGETS.has(initial.targetService)) {
+            return {
+                claimed: false,
+                code: 'POLICY_REJECTED',
+                policyReasonCode: 'TARGET_NOT_ALLOWED',
+                reason: 'Target service is not allowlisted.',
+            };
+        }
+
+        return this.dataSource.transaction(async (manager) => {
+            await manager.query('SELECT pg_advisory_xact_lock(hashtext($1))', [
+                `remediation:${initial.targetService}`,
+            ]);
+
+            const incident = await manager
+                .createQueryBuilder(Incident, 'incident')
+                .setLock('pessimistic_write')
+                .where('incident.id = :id', { id: initial.incidentId })
+                .getOne();
+
+            if (!incident || incident.sourceService !== initial.targetService) {
+                return {
+                    claimed: false,
+                    code: 'POLICY_REJECTED',
+                    policyReasonCode: 'TARGET_MISMATCH',
+                    reason: 'Incident does not match remediation target.',
+                };
+            }
+
+            const remRepo = manager.getRepository(RemediationAttempt);
+            const attempt = await remRepo
+                .createQueryBuilder('rem')
+                .setLock('pessimistic_write')
+                .where('rem.id = :id', { id: normalizedAttemptId })
+                .getOne();
+
+            if (!attempt) {
+                return {
+                    claimed: false,
+                    code: 'ATTEMPT_NOT_FOUND',
+                    reason: 'Remediation attempt not found.',
+                };
+            }
+
+            if (
+                attempt.incidentId !== initial.incidentId ||
+                attempt.targetService !== initial.targetService ||
+                attempt.action !== initial.action ||
+                !ALLOWED_TARGETS.has(attempt.targetService)
+            ) {
+                return {
+                    claimed: false,
+                    code: 'POLICY_REJECTED',
+                    policyReasonCode: 'TARGET_MISMATCH',
+                    reason: 'Locked attempt identity does not match.',
+                };
+            }
+
+            if (attempt.status !== RemediationStatus.PENDING) {
+                return {
+                    claimed: false,
+                    code: 'INVALID_STATE',
+                    reason: `Cannot claim attempt in ${attempt.status} state.`,
+                };
+            }
+
+            const policy = this.policyService.evaluate({
+                incident,
+                targetService: attempt.targetService,
+                action: attempt.action,
+                evidence: input.evidence,
+            });
+
+            if (!policy.allowed) {
+                return {
+                    claimed: false,
+                    code: 'POLICY_REJECTED',
+                    policyReasonCode: policy.reasonCode,
+                    reason: policy.reason,
+                };
+            }
+
+            const now = new Date();
+            const claimToken = randomBytes(32).toString('hex');
+            const claimTokenHash = createHash('sha256').update(claimToken).digest('hex');
+
+            attempt.status = RemediationStatus.RUNNING;
+            attempt.startedAt = now;
+            attempt.leaseExpiresAt = new Date(now.getTime() + this.config.claimLeaseSeconds * 1000);
+            attempt.claimTokenHash = claimTokenHash;
+
+            const saved = await remRepo.save(attempt);
+            return {
+                claimed: true,
+                code: 'CLAIMED',
+                reason: 'Remediation attempt claimed.',
+                attempt: this.toSafeAttempt(saved),
+                claimToken,
+            };
+        });
+    }
+
+    async reportAccepted(input: ReportAcceptedInput): Promise<RemediationOutcomeResult> {
+        if (
+            !input ||
+            typeof input.attemptId !== 'string' ||
+            !UUID_REGEX.test(input.attemptId) ||
+            typeof input.claimToken !== 'string' ||
+            !HEX64_REGEX.test(input.claimToken)
+        ) {
+            return { recorded: false, code: 'INVALID_REQUEST', reason: 'Invalid acceptance report.' };
+        }
+
+        const normalizedId = input.attemptId.trim().toLowerCase();
+        return this.dataSource.transaction(async (manager) => {
+            const attempt = await manager
+                .getRepository(RemediationAttempt)
+                .createQueryBuilder('rem')
+                .addSelect('rem.claimTokenHash')
+                .setLock('pessimistic_write')
+                .where('rem.id = :id', { id: normalizedId })
+                .getOne();
+
+            if (!attempt) {
+                return { recorded: false, code: 'ATTEMPT_NOT_FOUND', reason: 'Remediation attempt not found.' };
+            }
+
+            if (!this.verifyClaimToken(input.claimToken, attempt.claimTokenHash)) {
+                return { recorded: false, code: 'INVALID_CLAIM_TOKEN', reason: 'Invalid claim token.' };
+            }
+
+            if (attempt.status === RemediationStatus.VERIFICATION_PENDING) {
+                return {
+                    recorded: true,
+                    code: 'IDEMPOTENT_REPLAY',
+                    reason: 'PATCH acceptance already recorded.',
+                    attempt: this.toSafeAttempt(attempt),
+                };
+            }
+
+            if (attempt.status !== RemediationStatus.RUNNING) {
+                return {
+                    recorded: false,
+                    code: attempt.status === RemediationStatus.FAILED ? 'OUTCOME_CONFLICT' : 'INVALID_STATE',
+                    reason: `Cannot record acceptance in ${attempt.status} state.`,
+                };
+            }
+
+            attempt.status = RemediationStatus.VERIFICATION_PENDING;
+            attempt.restartRequestedAt = new Date();
+            attempt.failureCode = null;
+            attempt.failureReason = null;
+            const saved = await manager.getRepository(RemediationAttempt).save(attempt);
+
+            return {
+                recorded: true,
+                code: 'PATCH_ACCEPTED',
+                reason: 'Kubernetes PATCH acceptance recorded.',
+                attempt: this.toSafeAttempt(saved),
+            };
+        });
+    }
+
+    async reportFailed(input: ReportFailedInput): Promise<RemediationOutcomeResult> {
+        if (
+            !input ||
+            typeof input.attemptId !== 'string' ||
+            !UUID_REGEX.test(input.attemptId) ||
+            typeof input.claimToken !== 'string' ||
+            !HEX64_REGEX.test(input.claimToken) ||
+            !ALLOWED_DEFINITIVE_FAILURE_CODES.has(input.failureCode)
+        ) {
+            return { recorded: false, code: 'INVALID_REQUEST', reason: 'Invalid failure report.' };
+        }
+
+        const normalizedId = input.attemptId.trim().toLowerCase();
+        return this.dataSource.transaction(async (manager) => {
+            const attempt = await manager
+                .getRepository(RemediationAttempt)
+                .createQueryBuilder('rem')
+                .addSelect('rem.claimTokenHash')
+                .setLock('pessimistic_write')
+                .where('rem.id = :id', { id: normalizedId })
+                .getOne();
+
+            if (!attempt) {
+                return { recorded: false, code: 'ATTEMPT_NOT_FOUND', reason: 'Remediation attempt not found.' };
+            }
+
+            if (!this.verifyClaimToken(input.claimToken, attempt.claimTokenHash)) {
+                return { recorded: false, code: 'INVALID_CLAIM_TOKEN', reason: 'Invalid claim token.' };
+            }
+
+            if (attempt.status === RemediationStatus.FAILED) {
+                if (attempt.failureCode === input.failureCode) {
+                    return {
+                        recorded: true,
+                        code: 'IDEMPOTENT_REPLAY',
+                        reason: 'Definitive failure already recorded.',
+                        attempt: this.toSafeAttempt(attempt),
+                    };
+                }
+                return {
+                    recorded: false,
+                    code: 'OUTCOME_CONFLICT',
+                    reason: 'Attempt already failed with a different failure code.',
+                };
+            }
+
+            if (attempt.status !== RemediationStatus.RUNNING) {
+                return {
+                    recorded: false,
+                    code: attempt.status === RemediationStatus.VERIFICATION_PENDING ? 'OUTCOME_CONFLICT' : 'INVALID_STATE',
+                    reason: `Cannot record failure in ${attempt.status} state.`,
+                };
+            }
+
+            if (attempt.failureCode && ALLOWED_AMBIGUOUS_FAILURE_CODES.has(attempt.failureCode)) {
+                return {
+                    recorded: false,
+                    code: 'OUTCOME_CONFLICT',
+                    reason: 'Cannot record definitive failure after an ambiguous execution outcome.',
+                };
+            }
+
+            attempt.status = RemediationStatus.FAILED;
+            attempt.completedAt = new Date();
+            attempt.failureCode = input.failureCode;
+            attempt.failureReason = FAILURE_DESCRIPTIONS[input.failureCode] ?? null;
+            const saved = await manager.getRepository(RemediationAttempt).save(attempt);
+
+            return {
+                recorded: true,
+                code: 'DEFINITIVE_FAILURE_RECORDED',
+                reason: 'Definitive remediation failure recorded.',
+                attempt: this.toSafeAttempt(saved),
+            };
+        });
+    }
+
+    async reportAmbiguous(input: ReportAmbiguousInput): Promise<RemediationOutcomeResult> {
+        if (
+            !input ||
+            typeof input.attemptId !== 'string' ||
+            !UUID_REGEX.test(input.attemptId) ||
+            typeof input.claimToken !== 'string' ||
+            !HEX64_REGEX.test(input.claimToken) ||
+            !ALLOWED_AMBIGUOUS_FAILURE_CODES.has(input.failureCode)
+        ) {
+            return { recorded: false, code: 'INVALID_REQUEST', reason: 'Invalid ambiguous outcome report.' };
+        }
+
+        const normalizedId = input.attemptId.trim().toLowerCase();
+        return this.dataSource.transaction(async (manager) => {
+            const attempt = await manager
+                .getRepository(RemediationAttempt)
+                .createQueryBuilder('rem')
+                .addSelect('rem.claimTokenHash')
+                .setLock('pessimistic_write')
+                .where('rem.id = :id', { id: normalizedId })
+                .getOne();
+
+            if (!attempt) {
+                return { recorded: false, code: 'ATTEMPT_NOT_FOUND', reason: 'Remediation attempt not found.' };
+            }
+
+            if (!this.verifyClaimToken(input.claimToken, attempt.claimTokenHash)) {
+                return { recorded: false, code: 'INVALID_CLAIM_TOKEN', reason: 'Invalid claim token.' };
+            }
+
+            if (attempt.status !== RemediationStatus.RUNNING) {
+                return {
+                    recorded: false,
+                    code: 'INVALID_STATE',
+                    reason: `Cannot record ambiguous outcome in ${attempt.status} state.`,
+                };
+            }
+
+            if (attempt.failureCode) {
+                if (attempt.failureCode === input.failureCode) {
+                    return {
+                        recorded: true,
+                        code: 'IDEMPOTENT_REPLAY',
+                        reason: 'Ambiguous outcome already recorded.',
+                        attempt: this.toSafeAttempt(attempt),
+                    };
+                }
+                return {
+                    recorded: false,
+                    code: 'OUTCOME_CONFLICT',
+                    reason: 'Ambiguous outcome already recorded with a different failure code.',
+                };
+            }
+
+            attempt.failureCode = input.failureCode;
+            attempt.failureReason = FAILURE_DESCRIPTIONS[input.failureCode] ?? null;
+            const saved = await manager.getRepository(RemediationAttempt).save(attempt);
+
+            return {
+                recorded: true,
+                code: 'AMBIGUOUS_OUTCOME_RECORDED',
+                reason: 'Ambiguous execution outcome recorded; attempt remains blocking.',
+                attempt: this.toSafeAttempt(saved),
+            };
+        });
+    }
+
+    private verifyClaimToken(providedToken: string, storedHash: string | null): boolean {
+        if (!HEX64_REGEX.test(providedToken) || !storedHash || !HEX64_REGEX.test(storedHash)) {
+            return false;
+        }
+        const computedHash = createHash('sha256').update(providedToken).digest('hex');
+        const a = Buffer.from(computedHash, 'hex');
+        const b = Buffer.from(storedHash, 'hex');
+        if (a.length !== b.length) {
+            return false;
+        }
+        return timingSafeEqual(a, b);
+    }
+
     private toSafeAttempt(attempt: RemediationAttempt): SafeRemediationAttempt {
         return {
             id: attempt.id,
@@ -277,6 +648,7 @@ export class RemediationsService {
             completedAt: attempt.completedAt,
             restartRequestedAt: attempt.restartRequestedAt,
             verificationDeadlineAt: attempt.verificationDeadlineAt,
+            leaseExpiresAt: attempt.leaseExpiresAt,
         };
     }
 }
