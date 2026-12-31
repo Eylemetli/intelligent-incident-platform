@@ -10,12 +10,14 @@ import { MetricsModule } from './metrics/metrics.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { NotificationDelivery } from './notifications/entities/notification-delivery.entity';
 import { envValidationSchema } from './config/env.validation';
+import { remediationConfig } from './config/remediation.config';
 
 @Module({
   imports: [
     ConfigModule.forRoot({
       isGlobal: true,
       validationSchema: envValidationSchema,
+      load: [remediationConfig],
     }),
 
     TypeOrmModule.forRootAsync({

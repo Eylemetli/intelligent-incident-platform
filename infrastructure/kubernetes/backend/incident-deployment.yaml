@@ -81,6 +81,31 @@ spec:
                 configMapKeyRef:
                   name: incidentops-config
                   key: CORS_ORIGINS
+            - name: REMEDIATION_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: incidentops-config
+                  key: REMEDIATION_ENABLED
+            - name: REMEDIATION_COOLDOWN_SECONDS
+              valueFrom:
+                configMapKeyRef:
+                  name: incidentops-config
+                  key: REMEDIATION_COOLDOWN_SECONDS
+            - name: REMEDIATION_MAX_ATTEMPTS_PER_INCIDENT
+              valueFrom:
+                configMapKeyRef:
+                  name: incidentops-config
+                  key: REMEDIATION_MAX_ATTEMPTS_PER_INCIDENT
+            - name: REMEDIATION_EVIDENCE_MAX_AGE_SECONDS
+              valueFrom:
+                configMapKeyRef:
+                  name: incidentops-config
+                  key: REMEDIATION_EVIDENCE_MAX_AGE_SECONDS
+            - name: REMEDIATION_CLAIM_LEASE_SECONDS
+              valueFrom:
+                configMapKeyRef:
+                  name: incidentops-config
+                  key: REMEDIATION_CLAIM_LEASE_SECONDS
           resources:
             requests:
               cpu: 100m

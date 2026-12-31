@@ -161,3 +161,13 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
   kubectl rollout restart deployment/incident-service -n incidentops
   kubectl rollout status deployment/incident-service -n incidentops --timeout=90s
   ```
+
+## Step 102.4.2 — Remediation Feature Flag & Configuration (Implemented Locally, Not Applied)
+- **Centralized Parser:** `backend/incident-service/src/config/remediation.config.ts` (`parseRemediationConfig`), using safe defaults for missing variables and failing closed (disabling remediation) on any invalid value:
+  - `REMEDIATION_ENABLED=false` (strict boolean)
+  - `REMEDIATION_COOLDOWN_SECONDS=900` (integer `60..86400`)
+  - `REMEDIATION_MAX_ATTEMPTS_PER_INCIDENT=1` (integer `1..5`)
+  - `REMEDIATION_EVIDENCE_MAX_AGE_SECONDS=60` (integer `1..60`)
+  - `REMEDIATION_CLAIM_LEASE_SECONDS=60` (integer `30..300`)
+- **Security Decisions:** Initial allowlist is `auth-service`, `order-service`, `payment-service` (`incident-service` excluded; remove from RBAC before activation); dedicated `REMEDIATION_SERVICE_KEY`; hashed claim tokens; ambiguous K8s PATCH blocks further remediation until reconciliation.
+- **Runtime & Deployment Integration:** `remediationConfig` (`registerAs('remediation', ...)`) is loaded in `AppModule` (`ConfigModule.forRoot({ load: [remediationConfig] })`), emitting sanitized `Logger.warn` messages on invalid values without blocking startup; `incident-deployment.yaml` maps all 5 `REMEDIATION_*` keys from `incidentops-config` via `configMapKeyRef` (still local, not applied).
