@@ -18,6 +18,7 @@ const ALL_APPLICATION_SERVICES = [
   'auth-service',
   'order-service',
   'payment-service',
+  'incident-service',
 ] as const;
 
 export interface RemediationPgTestConfig {
@@ -92,7 +93,8 @@ export function createRemediationPgTestDataSource(
     synchronize: false,
     connectTimeoutMS: 5000,
     extra: {
-      statement_timeout: 5000,
+      max: 3,
+      statement_timeout: 30000,
       lock_timeout: 3000,
     },
   });
@@ -170,6 +172,9 @@ export function createConcurrencyBarrier(
   if (!Number.isInteger(parties) || parties < 1) {
     throw new Error('Barrier parties must be a positive integer.');
   }
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    throw new Error('Barrier timeoutMs must be a positive number.');
+  }
 
   let remaining = parties;
   let settled = false;
@@ -181,6 +186,7 @@ export function createConcurrencyBarrier(
     release = resolve;
     fail = reject;
   });
+  gate.catch(() => undefined);
 
   if (parties > 1) {
     timer = setTimeout(() => {
