@@ -34,11 +34,7 @@ spec:
           imagePullPolicy: Never
           ports:
             - containerPort: 3004
-              name: http
-          volumeMounts:
-            - name: k8s-remediation-sa
-              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
-              readOnly: true
+              name: http         
           env:
             - name: PORT
               value: "3004"
@@ -142,8 +138,11 @@ spec:
               drop:
                 - ALL
           volumeMounts:
-            - name: tmp
-              mountPath: /tmp
+              - name: tmp
+                mountPath: /tmp
+              - name: k8s-remediation-sa
+                mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+                readOnly: true
           startupProbe:
             httpGet:
               path: /health/live
