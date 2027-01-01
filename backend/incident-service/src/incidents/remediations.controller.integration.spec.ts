@@ -17,6 +17,7 @@ import {
   isRemediationPath,
   REMEDIATION_ROUTE_PREFIX,
 } from './middleware/remediation-http.middleware';
+import { RemediationEvidenceProvider } from './remediation-evidence.provider';
 import { RemediationsController } from './remediations.controller';
 import { RemediationsService } from './remediations.service';
 import type { SafeRemediationAttempt } from './remediations.types';
@@ -57,6 +58,7 @@ describe('RemediationsController (HTTP Integration)', () => {
       controllers: [RemediationsController],
       providers: [
         RemediationInternalGuard,
+        RemediationEvidenceProvider,
         {
           provide: RemediationsService,
           useValue: mockRemediationsService,
@@ -72,7 +74,7 @@ describe('RemediationsController (HTTP Integration)', () => {
                   : k === 'JWT_SECRET'
                     ? 'j'.repeat(32)
                     : k === 'REMEDIATION_ENABLED'
-                      ? false
+                      ? true
                       : undefined,
           },
         },
@@ -228,5 +230,163 @@ describe('RemediationsController (HTTP Integration)', () => {
       message: 'Internal server error',
     });
     expect(JSON.stringify(res.body)).not.toContain('10.0.0.5');
+  });
+
+  describe('POST /internal/remediations/authorize', () => {
+    const validAuthorizeBody = {
+      incidentId,
+      targetService: 'order-service',
+      action: RemediationAction.DEPLOYMENT_RESTART,
+      idempotencyKey: 'idem-auth-1',
+    };
+
+    it('fails closed with 503 and no-store when trusted evidence is unavailable (even with REMEDIATION_ENABLED=true)', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/internal/remediations/authorize')
+        .set('X-Remediation-Service-Key', validKey)
+        .send(validAuthorizeBody);
+
+      expect(res.status).toBe(503);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).toEqual({
+        statusCode: 503,
+        message: 'Request failed',
+      });
+      expect(mockRemediationsService.authorize).not.toHaveBeenCalled();
+    });
+
+    it('rejects missing authentication with 401 and no-store', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/internal/remediations/authorize')
+        .send(validAuthorizeBody);
+
+      expect(res.status).toBe(401);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(mockRemediationsService.authorize).not.toHaveBeenCalled();
+    });
+
+    it('rejects caller-provided evidence and unknown fields with sanitized 400', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/internal/remediations/authorize')
+        .set('X-Remediation-Service-Key', validKey)
+        .send({
+          ...validAuthorizeBody,
+          evidence: { livenessOk: false },
+          now: '2027-01-01T00:00:00Z',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).toEqual({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Invalid remediation request',
+      });
+      expect(mockRemediationsService.authorize).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid authorization DTO with sanitized 400', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/internal/remediations/authorize')
+        .set('X-Remediation-Service-Key', validKey)
+        .send({
+          incidentId: 'not-a-uuid',
+          targetService: 'unknown-service',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).toEqual({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Invalid remediation request',
+      });
+      expect(mockRemediationsService.authorize).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /internal/remediations/:id/claim', () => {
+    it('fails closed with 503 and no-store for empty JSON object {} when trusted evidence is unavailable', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/claim`)
+        .set('X-Remediation-Service-Key', validKey)
+        .set('Content-Type', 'application/json')
+        .send({});
+
+      expect(res.status).toBe(503);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.body).toEqual({
+        statusCode: 503,
+        message: 'Request failed',
+      });
+      expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+    });
+
+    it('fails closed with 503 and no-store for genuinely absent claim body when trusted evidence is unavailable', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/claim`)
+        .set('X-Remediation-Service-Key', validKey)
+        .send();
+
+      expect(res.status).toBe(503);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+    });
+
+    it('rejects invalid UUID with sanitized 400 and no-store', async () => {
+      const res = await request(app.getHttpServer())
+        .post('/internal/remediations/not-a-uuid/claim')
+        .set('X-Remediation-Service-Key', validKey)
+        .send();
+
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+    });
+
+    it('rejects non-empty claim body with sanitized 400 and no-store', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/claim`)
+        .set('X-Remediation-Service-Key', validKey)
+        .set('Content-Type', 'application/json')
+        .send({ unexpected: true });
+
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+    });
+
+    it('rejects empty and non-empty arrays on claim with sanitized 400 and no-store', async () => {
+      const emptyArr = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/claim`)
+        .set('X-Remediation-Service-Key', validKey)
+        .set('Content-Type', 'application/json')
+        .send('[]');
+
+      expect(emptyArr.status).toBe(400);
+      expect(emptyArr.headers['cache-control']).toBe('no-store');
+
+      const nonEmptyArr = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/claim`)
+        .set('X-Remediation-Service-Key', validKey)
+        .set('Content-Type', 'application/json')
+        .send('[1]');
+
+      expect(nonEmptyArr.status).toBe(400);
+      expect(nonEmptyArr.headers['cache-control']).toBe('no-store');
+      expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+    });
+
+    it('rejects framed non-empty text/plain request with 415 and no-store (skipped-parser regression)', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/claim`)
+        .set('X-Remediation-Service-Key', validKey)
+        .set('Content-Type', 'text/plain')
+        .send('non-empty-framed-body');
+
+      expect(res.status).toBe(415);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+    });
   });
 });
