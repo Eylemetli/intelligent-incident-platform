@@ -19,11 +19,13 @@ spec:
         app.kubernetes.io/part-of: incidentops
         app.kubernetes.io/component: backend
     spec:
+      serviceAccountName: incident-remediation
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -33,9 +35,23 @@ spec:
           ports:
             - containerPort: 3004
               name: http
+          volumeMounts:
+            - name: k8s-remediation-sa
+              mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+              readOnly: true
           env:
             - name: PORT
               value: "3004"
+            - name: PROMETHEUS_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: incidentops-config
+                  key: PROMETHEUS_URL
+            - name: KUBERNETES_REMEDIATION_EXECUTION_ENABLED
+              valueFrom:
+                configMapKeyRef:
+                  name: incidentops-config
+                  key: KUBERNETES_REMEDIATION_EXECUTION_ENABLED
             - name: NODE_ENV
               valueFrom:
                 configMapKeyRef:
@@ -152,3 +168,15 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: k8s-remediation-sa
+          projected:
+            defaultMode: 0440
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt

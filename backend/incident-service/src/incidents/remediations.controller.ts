@@ -140,4 +140,16 @@ export class RemediationsController {
       failureCode: dto.failureCode,
     });
   }
+
+  @Post(':id/execute')
+  @HttpCode(HttpStatus.OK)
+  async execute(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReportAcceptedDto,
+  ): Promise<RemediationOutcomeResult> {
+    return this.executionProvider.executeDeploymentRestart({
+      attemptId: id,
+      claimToken: dto.claimToken,
+    });
+  }
 }

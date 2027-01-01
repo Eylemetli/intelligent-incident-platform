@@ -27,10 +27,8 @@ rules:
       - auth-service
       - order-service
       - payment-service
-      - incident-service
     verbs:
       - get
-      - patch
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
