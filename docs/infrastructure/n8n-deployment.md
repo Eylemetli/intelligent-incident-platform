@@ -246,3 +246,29 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
 - **Internal API Exposure (Source-Level):** Confirmed `frontend/src/app/api/` has no remediation proxy routes and `frontend-ingress.yaml` does not route `/internal/remediations`; `incident-service` is `ClusterIP` on port `3004`. `NetworkPolicy` manifests exist under `infrastructure/kubernetes/network/` but their enforcement on the current Docker Desktop cluster remains unverified.
 - **CORS & Sensitive Logging:** `main.ts` sets `Cache-Control: no-store` on `isRemediationPath(req.path)` before `enableCors(...)` so CORS preflight `OPTIONS` responses carry `no-store`. Tested request/console-logging paths do not expose synthetic sensitive markers; broader runtime logging and network enforcement checks are deferred to Step 102.4.7.
 - **Test & Deployment Status:** 24/24 Jest suites, 429/429 tests passing locally. Not deployed to Kubernetes.
+
+## Step 102.4.5.6 — Internal Remediation API Reference & Security Summary (Implemented Locally, Not Applied)
+
+### Consolidated API Reference
+All endpoints require `X-Remediation-Service-Key` (>= 32 chars, distinct from `INTERNAL_SERVICE_KEY` and `JWT_SECRET`) and return `Cache-Control: no-store` on all responses (including CORS preflight `OPTIONS`).
+
+| Method & Path | Path Params | Request Body | Current Status (Valid Auth) | Intended Future Behavior |
+|---|---|---|---|---|
+| `GET /internal/remediations/:id` | `id` (UUID) | None | **Available (`200`)** / `404` | Returns `SafeRemediationAttempt` even when `REMEDIATION_ENABLED=false`. |
+| `POST /internal/remediations/authorize` | — | `incidentId`, `targetService`, `action`, `idempotencyKey` | **Fail-closed (`503`)** | Evaluates policy and persists `pending` attempt when `REMEDIATION_ENABLED=true`. |
+| `POST /internal/remediations/:id/claim` | `id` (UUID) | Absent or `{}` | **Fail-closed (`503`)** | Claims `pending` → `running`, issues 64-hex `claimToken` once. |
+| `POST /internal/remediations/:id/accepted` | `id` (UUID) | `claimToken` | **Fail-closed (`503`)** | Transitions `running` → `verification_pending`. |
+| `POST /internal/remediations/:id/failed` | `id` (UUID) | `claimToken`, definitive `failureCode` | **Fail-closed (`503`)** | Transitions `running` → `failed` with server-controlled description. |
+| `POST /internal/remediations/:id/ambiguous` | `id` (UUID) | `claimToken`, ambiguous `failureCode` | **Fail-closed (`503`)** | Keeps `running` (blocking) without `completedAt`. |
+
+- **Error Statuses:** `400` (invalid UUID/JSON/DTO/unexpected fields), `401` (missing/invalid/duplicate key or `INTERNAL_SERVICE_KEY`), `404` (missing attempt on `GET`), `413` (`> 100 KiB`), `415` (non-JSON `Content-Type`, unsupported/malformed `charset`, non-`identity` `Content-Encoding`), `500` (sanitized internal error), `503` (trusted provider unavailable).
+
+### Security Controls Summary
+- Dedicated `RemediationInternalGuard` (`timingSafeEqual`), strict DTOs (`forbidNonWhitelisted`), scoped `body-parser` (`strict: true`, `100 KiB`, `TextDecoder('utf-8', { fatal: true })`, `req.body === undefined` postcondition), `RemediationHttpExceptionFilter`, `NoStoreInterceptor` + pre-CORS `no-store`, typed `RemediationEvidenceProvider` / `RemediationExecutionProvider` boundaries, `REMEDIATION_ENABLED` fail-closed default, SHA-256 `claimTokenHash` ownership, and transactional idempotency/state machine.
+
+### Remaining Limitations
+- Trusted evidence collection and trusted execution adapter are not implemented.
+- Real PostgreSQL concurrency verification remains pending in **Step 102.4.6**.
+- Pending migrations and backend changes have not been deployed to Kubernetes.
+- Runtime network isolation (`NetworkPolicy` enforcement) and external infrastructure logging checks remain pending in **Step 102.4.7**.
+- n8n remediation workflow is not implemented; automated remediation must remain disabled.
