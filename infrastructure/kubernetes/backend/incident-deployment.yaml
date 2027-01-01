@@ -76,6 +76,12 @@ spec:
                 secretKeyRef:
                   name: incidentops-secrets
                   key: INTERNAL_SERVICE_KEY
+            - name: REMEDIATION_SERVICE_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: incidentops-secrets
+                  key: REMEDIATION_SERVICE_KEY
+                  optional: true
             - name: CORS_ORIGINS
               valueFrom:
                 configMapKeyRef:

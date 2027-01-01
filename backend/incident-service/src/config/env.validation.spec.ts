@@ -97,4 +97,22 @@ describe('Incident Environment Validation', () => {
                 ]),
             );
     });
+
+    it.each([
+        ['missing', undefined],
+        ['empty', ''],
+        ['shorter than 32 chars', 'short'],
+        ['malformed', ' bad\nkey '],
+        ['identical to INTERNAL_SERVICE_KEY', validEnv.INTERNAL_SERVICE_KEY],
+    ])(
+        'allows incident-service startup when REMEDIATION_SERVICE_KEY is %s',
+        (_label, val) => {
+            const candidate: Record<string, unknown> = { ...validEnv };
+            if (val !== undefined) {
+                candidate.REMEDIATION_SERVICE_KEY = val;
+            }
+            const { error } = envValidationSchema.validate(candidate);
+            expect(error).toBeUndefined();
+        },
+    );
 });

@@ -196,3 +196,9 @@ Open `http://localhost:5678` in the browser to create the initial owner account.
 - **Outcome Reporting (`reportAccepted`, `reportFailed`, `reportAmbiguous`):** Verifies `claimToken` via `timingSafeEqual`. `reportAccepted` transitions `running` → `verification_pending` (sets `restartRequestedAt`, not `completedAt`); `reportFailed` transitions `running` → `failed` (allowlisted `failureCode`, `completedAt`); `reportAmbiguous` keeps `running` (blocking) without `completedAt`.
 - **Note:** Claim tokens provide application-level ownership only, not Kubernetes-level fencing.
 - **Safety Corrections:** `reportFailed` and `reportAmbiguous` use fixed server-controlled `FAILURE_DESCRIPTIONS` (never caller-provided text); ambiguous outcomes block subsequent `reportFailed` (`OUTCOME_CONFLICT`) and conflicting ambiguous codes (`OUTCOME_CONFLICT`); `claimToken` requires exact 64-char lowercase hex format; `claim` revalidates locked attempt identity against the discovered incident.
+
+## Step 102.4.5.2 — Dedicated Remediation Authentication Guard (Implemented Locally, Not Deployed)
+- **Guard:** `backend/incident-service/src/auth/guards/remediation-internal.guard.ts` (`RemediationInternalGuard`), registered in `IncidentsModule`.
+- **Authentication:** Requires `X-Remediation-Service-Key` matching `REMEDIATION_SERVICE_KEY` (>= 32 chars, distinct from `INTERNAL_SERVICE_KEY` and `JWT_SECRET`, `timingSafeEqual`, rejects duplicates/arrays/commas/control chars). Missing key fails closed on remediation endpoints without blocking `incident-service` startup.
+- **Kubernetes:** `incident-deployment.yaml` references `REMEDIATION_SERVICE_KEY` from `incidentops-secrets` with `optional: true`.
+- **Example Secret:** `infrastructure/kubernetes/config/app-secrets.yaml.example` intentionally sets `REMEDIATION_SERVICE_KEY: ""` so the template remains non-operational until a real >=32-char secret is provisioned.
