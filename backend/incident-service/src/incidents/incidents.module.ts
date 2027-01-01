@@ -10,6 +10,7 @@ import { RemediationPolicyService } from './remediation-policy.service';
 import { RemediationsService } from './remediations.service';
 import { AuthModule } from '../auth/auth.module';
 import { InternalServiceGuard } from '../auth/guards/internal-service.guard';
+import { RemediationInternalGuard } from '../auth/guards/remediation-internal.guard';
 import { MonitoringAlertsController } from './monitoring-alerts.controller';
 import { NotificationsModule } from '../notifications/notifications.module';
 
@@ -29,6 +30,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     RemediationPolicyService,
     RemediationsService,
     InternalServiceGuard,
+    RemediationInternalGuard,
   ],
 })
 export class IncidentsModule { }
