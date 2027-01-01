@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, In, Not } from 'typeorm';
 import { remediationConfig, type RemediationConfig } from '../config/remediation.config';
 import { Incident } from './entities/incident.entity';
@@ -51,6 +51,18 @@ export class RemediationsService {
         @Inject(remediationConfig.KEY)
         private readonly config: RemediationConfig,
     ) {}
+
+    async getAttemptById(attemptId: string): Promise<SafeRemediationAttempt> {
+        const attempt = await this.dataSource
+            .getRepository(RemediationAttempt)
+            .findOne({ where: { id: attemptId } });
+
+        if (!attempt) {
+            throw new NotFoundException('Remediation attempt not found');
+        }
+
+        return this.toSafeAttempt(attempt);
+    }
 
     async authorize(input: AuthorizeRemediationInput): Promise<RemediationAuthorizationResult> {
         if (!this.config.enabled) {

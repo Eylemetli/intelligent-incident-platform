@@ -1,0 +1,232 @@
+import { NotFoundException, ValidationPipe } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { Test } from '@nestjs/testing';
+import * as bodyParser from 'body-parser';
+import type { NextFunction, Request, Response } from 'express';
+import helmet from 'helmet';
+import request from 'supertest';
+import { RemediationInternalGuard } from '../auth/guards/remediation-internal.guard';
+import { GlobalExceptionFilter } from '../common/filters/global-exception.filter';
+import {
+  RemediationAction,
+  RemediationStatus,
+} from './entities/remediation-attempt.entity';
+import {
+  createRemediationHttpMiddleware,
+  isRemediationPath,
+  REMEDIATION_ROUTE_PREFIX,
+} from './middleware/remediation-http.middleware';
+import { RemediationsController } from './remediations.controller';
+import { RemediationsService } from './remediations.service';
+import type { SafeRemediationAttempt } from './remediations.types';
+
+describe('RemediationsController (HTTP Integration)', () => {
+  let app: NestExpressApplication;
+  const validKey = 'r'.repeat(32);
+  const internalKey = 'i'.repeat(32);
+  const validId = '550e8400-e29b-41d4-a716-446655440001';
+  const incidentId = '550e8400-e29b-41d4-a716-446655440002';
+
+  const safeAttempt: SafeRemediationAttempt = {
+    id: validId,
+    incidentId,
+    targetService: 'order-service',
+    action: RemediationAction.DEPLOYMENT_RESTART,
+    attemptNumber: 1,
+    status: RemediationStatus.FAILED,
+    failureCode: 'K8S_NOT_FOUND',
+    restartRequestedAt: null,
+    leaseExpiresAt: null,
+    completedAt: new Date('2027-01-01T12:00:00.000Z'),
+    createdAt: new Date('2027-01-01T11:59:00.000Z'),
+    updatedAt: new Date('2027-01-01T12:00:00.000Z'),
+  };
+
+  const mockRemediationsService = {
+    getAttemptById: jest.fn<Promise<SafeRemediationAttempt>, [string]>(),
+    authorize: jest.fn(),
+    claim: jest.fn(),
+    reportAccepted: jest.fn(),
+    reportFailed: jest.fn(),
+    reportAmbiguous: jest.fn(),
+  };
+
+  beforeAll(async () => {
+    const mod = await Test.createTestingModule({
+      controllers: [RemediationsController],
+      providers: [
+        RemediationInternalGuard,
+        {
+          provide: RemediationsService,
+          useValue: mockRemediationsService,
+        },
+        {
+          provide: ConfigService,
+          useValue: {
+            get: (k: string) =>
+              k === 'REMEDIATION_SERVICE_KEY'
+                ? validKey
+                : k === 'INTERNAL_SERVICE_KEY'
+                  ? internalKey
+                  : k === 'JWT_SECRET'
+                    ? 'j'.repeat(32)
+                    : k === 'REMEDIATION_ENABLED'
+                      ? false
+                      : undefined,
+          },
+        },
+      ],
+    }).compile();
+
+    app = mod.createNestApplication<NestExpressApplication>({ bodyParser: false });
+    app.use(helmet());
+    app.use(REMEDIATION_ROUTE_PREFIX, createRemediationHttpMiddleware());
+    const defaultJsonParser = bodyParser.json();
+    const defaultUrlencodedParser = bodyParser.urlencoded({ extended: true });
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      if (isRemediationPath(req.path)) {
+        next();
+        return;
+      }
+      defaultJsonParser(req, res, (err?: unknown) => {
+        if (err) {
+          next(err);
+          return;
+        }
+        defaultUrlencodedParser(req, res, next);
+      });
+    });
+    app.useGlobalPipes(
+      new ValidationPipe({
+        whitelist: true,
+        forbidNonWhitelisted: true,
+        transform: true,
+      }),
+    );
+    app.useGlobalFilters(new GlobalExceptionFilter());
+    await app.init();
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  it('retrieves an existing remediation attempt with 200 and no-store while remediation is disabled', async () => {
+    mockRemediationsService.getAttemptById.mockResolvedValueOnce(safeAttempt);
+
+    const res = await request(app.getHttpServer())
+      .get(`/internal/remediations/${validId}`)
+      .set('X-Remediation-Service-Key', validKey);
+
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({
+      id: validId,
+      incidentId,
+      targetService: 'order-service',
+      action: RemediationAction.DEPLOYMENT_RESTART,
+      attemptNumber: 1,
+      status: RemediationStatus.FAILED,
+      failureCode: 'K8S_NOT_FOUND',
+      restartRequestedAt: null,
+      leaseExpiresAt: null,
+      completedAt: '2027-01-01T12:00:00.000Z',
+      createdAt: '2027-01-01T11:59:00.000Z',
+      updatedAt: '2027-01-01T12:00:00.000Z',
+    });
+    expect(res.body).not.toHaveProperty('claimToken');
+    expect(res.body).not.toHaveProperty('claimTokenHash');
+    expect(res.body).not.toHaveProperty('idempotencyKey');
+    expect(res.body).not.toHaveProperty('failureReason');
+    expect(mockRemediationsService.getAttemptById).toHaveBeenCalledTimes(1);
+    expect(mockRemediationsService.getAttemptById).toHaveBeenCalledWith(validId);
+    expect(mockRemediationsService.authorize).not.toHaveBeenCalled();
+    expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+  });
+
+  it('returns sanitized 404 with no-store when attempt does not exist', async () => {
+    mockRemediationsService.getAttemptById.mockRejectedValueOnce(
+      new NotFoundException('Remediation attempt not found'),
+    );
+
+    const res = await request(app.getHttpServer())
+      .get(`/internal/remediations/${validId}`)
+      .set('X-Remediation-Service-Key', validKey);
+
+    expect(res.status).toBe(404);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({
+      statusCode: 404,
+      message: 'Not Found',
+    });
+  });
+
+  it('returns sanitized 400 with no-store for invalid UUID', async () => {
+    const res = await request(app.getHttpServer())
+      .get('/internal/remediations/not-a-uuid')
+      .set('X-Remediation-Service-Key', validKey);
+
+    expect(res.status).toBe(400);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({
+      statusCode: 400,
+      error: 'Bad Request',
+      message: 'Invalid remediation request',
+    });
+    expect(mockRemediationsService.getAttemptById).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 with no-store when remediation authentication key is missing', async () => {
+    const res = await request(app.getHttpServer()).get(
+      `/internal/remediations/${validId}`,
+    );
+
+    expect(res.status).toBe(401);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(mockRemediationsService.getAttemptById).not.toHaveBeenCalled();
+  });
+
+  it('returns 401 with no-store when remediation authentication key is invalid', async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/internal/remediations/${validId}`)
+      .set('X-Remediation-Service-Key', 'x'.repeat(32));
+
+    expect(res.status).toBe(401);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(mockRemediationsService.getAttemptById).not.toHaveBeenCalled();
+  });
+
+  it('rejects INTERNAL_SERVICE_KEY with 401 and no-store', async () => {
+    const res = await request(app.getHttpServer())
+      .get(`/internal/remediations/${validId}`)
+      .set('X-Internal-Service-Key', internalKey)
+      .set('X-Remediation-Service-Key', internalKey);
+
+    expect(res.status).toBe(401);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(mockRemediationsService.getAttemptById).not.toHaveBeenCalled();
+  });
+
+  it('returns sanitized 500 with no-store on unexpected database error', async () => {
+    mockRemediationsService.getAttemptById.mockRejectedValueOnce(
+      new Error('pg: connection refused at 10.0.0.5:5432'),
+    );
+
+    const res = await request(app.getHttpServer())
+      .get(`/internal/remediations/${validId}`)
+      .set('X-Remediation-Service-Key', validKey);
+
+    expect(res.status).toBe(500);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual({
+      statusCode: 500,
+      message: 'Internal server error',
+    });
+    expect(JSON.stringify(res.body)).not.toContain('10.0.0.5');
+  });
+});

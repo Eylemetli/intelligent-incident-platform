@@ -12,6 +12,7 @@ import { AuthModule } from '../auth/auth.module';
 import { InternalServiceGuard } from '../auth/guards/internal-service.guard';
 import { RemediationInternalGuard } from '../auth/guards/remediation-internal.guard';
 import { MonitoringAlertsController } from './monitoring-alerts.controller';
+import { RemediationsController } from './remediations.controller';
 import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
@@ -24,6 +25,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     IncidentsController,
     InternalIncidentsController,
     MonitoringAlertsController,
+    RemediationsController,
   ],
   providers: [
     IncidentsService,

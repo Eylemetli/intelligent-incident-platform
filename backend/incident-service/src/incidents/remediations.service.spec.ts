@@ -412,4 +412,74 @@ describe('RemediationsService', () => {
             'Kubernetes API rejected the request as forbidden.',
         );
     });
+
+    it('getAttemptById returns safe attempt even when REMEDIATION_ENABLED is false', async () => {
+        const attemptId = '550e8400-e29b-41d4-a716-446655440099';
+        const incidentId = '550e8400-e29b-41d4-a716-446655440098';
+        const disabledConfig = {
+            enabled: false,
+            cooldownSeconds: 900,
+            maxAttemptsPerIncident: 1,
+            evidenceMaxAgeSeconds: 60,
+            claimLeaseSeconds: 60,
+        };
+        const findOne = jest.fn().mockResolvedValue({
+            id: attemptId,
+            incidentId,
+            targetService: 'order-service',
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            attemptNumber: 1,
+            status: RemediationStatus.FAILED,
+            idempotencyKey: 'secret-idem-key',
+            claimTokenHash: 'a'.repeat(64),
+            failureCode: 'K8S_NOT_FOUND',
+            failureReason: 'raw internal reason',
+            restartRequestedAt: null,
+            leaseExpiresAt: null,
+            completedAt: new Date('2027-01-01T12:00:00.000Z'),
+            createdAt: new Date('2027-01-01T11:59:00.000Z'),
+            updatedAt: new Date('2027-01-01T12:00:00.000Z'),
+        });
+        const readDataSource = {
+            getRepository: jest.fn().mockReturnValue({ findOne }),
+            transaction: jest.fn(),
+        } as unknown as DataSource;
+        const readService = new RemediationsService(
+            readDataSource,
+            {} as RemediationPolicyService,
+            disabledConfig,
+        );
+
+        const result = await readService.getAttemptById(attemptId);
+
+        expect(findOne).toHaveBeenCalledWith({ where: { id: attemptId } });
+        expect(readDataSource.transaction).not.toHaveBeenCalled();
+        expect(result.id).toBe(attemptId);
+        expect(result).not.toHaveProperty('claimTokenHash');
+        expect(result).not.toHaveProperty('idempotencyKey');
+        expect(result).not.toHaveProperty('failureReason');
+    });
+
+    it('getAttemptById throws NotFoundException when attempt does not exist', async () => {
+        const attemptId = '550e8400-e29b-41d4-a716-446655440099';
+        const findOne = jest.fn().mockResolvedValue(null);
+        const readDataSource = {
+            getRepository: jest.fn().mockReturnValue({ findOne }),
+        } as unknown as DataSource;
+        const readService = new RemediationsService(
+            readDataSource,
+            {} as RemediationPolicyService,
+            {
+                enabled: false,
+                cooldownSeconds: 900,
+                maxAttemptsPerIncident: 1,
+                evidenceMaxAgeSeconds: 60,
+                claimLeaseSeconds: 60,
+            },
+        );
+
+        await expect(readService.getAttemptById(attemptId)).rejects.toThrow(
+            'Remediation attempt not found',
+        );
+    });
 });
