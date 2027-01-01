@@ -18,6 +18,7 @@ import {
   REMEDIATION_ROUTE_PREFIX,
 } from './middleware/remediation-http.middleware';
 import { RemediationEvidenceProvider } from './remediation-evidence.provider';
+import { RemediationExecutionProvider } from './remediation-execution.provider';
 import { RemediationsController } from './remediations.controller';
 import { RemediationsService } from './remediations.service';
 import type { SafeRemediationAttempt } from './remediations.types';
@@ -59,6 +60,7 @@ describe('RemediationsController (HTTP Integration)', () => {
       providers: [
         RemediationInternalGuard,
         RemediationEvidenceProvider,
+        RemediationExecutionProvider,
         {
           provide: RemediationsService,
           useValue: mockRemediationsService,
@@ -387,6 +389,141 @@ describe('RemediationsController (HTTP Integration)', () => {
       expect(res.status).toBe(415);
       expect(res.headers['cache-control']).toBe('no-store');
       expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Outcome Reporting Endpoints (accepted, failed, ambiguous)', () => {
+    const validClaimToken = 'a'.repeat(64);
+
+    const outcomeCases = [
+      {
+        endpoint: 'accepted',
+        validBody: { claimToken: validClaimToken },
+      },
+      {
+        endpoint: 'failed',
+        validBody: { claimToken: validClaimToken, failureCode: 'K8S_FORBIDDEN' },
+      },
+      {
+        endpoint: 'ambiguous',
+        validBody: {
+          claimToken: validClaimToken,
+          failureCode: 'K8S_REQUEST_TIMEOUT',
+        },
+      },
+    ];
+
+    it.each(outcomeCases)(
+      'POST /internal/remediations/:id/$endpoint fails closed with 503 and no-store when execution verification is unavailable',
+      async ({ endpoint, validBody }) => {
+        const res = await request(app.getHttpServer())
+          .post(`/internal/remediations/${validId}/${endpoint}`)
+          .set('X-Remediation-Service-Key', validKey)
+          .send(validBody);
+
+        expect(res.status).toBe(503);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.body).toEqual({
+          statusCode: 503,
+          message: 'Request failed',
+        });
+        expect(mockRemediationsService.reportAccepted).not.toHaveBeenCalled();
+        expect(mockRemediationsService.reportFailed).not.toHaveBeenCalled();
+        expect(mockRemediationsService.reportAmbiguous).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(outcomeCases)(
+      'POST /internal/remediations/:id/$endpoint rejects missing/invalid auth with 401 and no-store',
+      async ({ endpoint, validBody }) => {
+        const res = await request(app.getHttpServer())
+          .post(`/internal/remediations/${validId}/${endpoint}`)
+          .set('X-Remediation-Service-Key', 'x'.repeat(32))
+          .send(validBody);
+
+        expect(res.status).toBe(401);
+        expect(res.headers['cache-control']).toBe('no-store');
+      },
+    );
+
+    it.each(outcomeCases)(
+      'POST /internal/remediations/:id/$endpoint rejects invalid UUID with sanitized 400',
+      async ({ endpoint, validBody }) => {
+        const res = await request(app.getHttpServer())
+          .post(`/internal/remediations/not-a-uuid/${endpoint}`)
+          .set('X-Remediation-Service-Key', validKey)
+          .send(validBody);
+
+        expect(res.status).toBe(400);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(res.body).toEqual({
+          statusCode: 400,
+          error: 'Bad Request',
+          message: 'Invalid remediation request',
+        });
+      },
+    );
+
+    it.each(outcomeCases)(
+      'POST /internal/remediations/:id/$endpoint rejects invalid claimToken format without reflecting it',
+      async ({ endpoint, validBody }) => {
+        const badToken = 'bad-token-secret-123';
+        const res = await request(app.getHttpServer())
+          .post(`/internal/remediations/${validId}/${endpoint}`)
+          .set('X-Remediation-Service-Key', validKey)
+          .send({ ...validBody, claimToken: badToken });
+
+        expect(res.status).toBe(400);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(JSON.stringify(res.body)).not.toContain(badToken);
+      },
+    );
+
+    it.each(outcomeCases)(
+      'POST /internal/remediations/:id/$endpoint rejects unknown fields and raw failureReason',
+      async ({ endpoint, validBody }) => {
+        const res = await request(app.getHttpServer())
+          .post(`/internal/remediations/${validId}/${endpoint}`)
+          .set('X-Remediation-Service-Key', validKey)
+          .send({
+            ...validBody,
+            failureReason: 'raw-k8s-secret-error',
+            completedAt: '2027-01-01T00:00:00Z',
+          });
+
+        expect(res.status).toBe(400);
+        expect(res.headers['cache-control']).toBe('no-store');
+        expect(JSON.stringify(res.body)).not.toContain('failureReason');
+        expect(JSON.stringify(res.body)).not.toContain('raw-k8s-secret-error');
+      },
+    );
+
+    it('rejects ambiguous failureCode on POST /internal/remediations/:id/failed', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/failed`)
+        .set('X-Remediation-Service-Key', validKey)
+        .send({
+          claimToken: validClaimToken,
+          failureCode: 'K8S_REQUEST_TIMEOUT',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(mockRemediationsService.reportFailed).not.toHaveBeenCalled();
+    });
+
+    it('rejects definitive failureCode on POST /internal/remediations/:id/ambiguous', async () => {
+      const res = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/ambiguous`)
+        .set('X-Remediation-Service-Key', validKey)
+        .send({
+          claimToken: validClaimToken,
+          failureCode: 'K8S_FORBIDDEN',
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(mockRemediationsService.reportAmbiguous).not.toHaveBeenCalled();
     });
   });
 });

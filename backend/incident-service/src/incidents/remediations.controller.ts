@@ -12,15 +12,22 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { RemediationInternalGuard } from '../auth/guards/remediation-internal.guard';
-import { AuthorizeRemediationDto } from './dto/remediations.dto';
+import {
+  AuthorizeRemediationDto,
+  ReportAcceptedDto,
+  ReportAmbiguousDto,
+  ReportFailedDto,
+} from './dto/remediations.dto';
 import { RemediationHttpExceptionFilter } from './filters/remediation-http-exception.filter';
 import { NoStoreInterceptor } from './interceptors/no-store.interceptor';
 import { EmptyClaimBodyPipe } from './pipes/empty-claim-body.pipe';
 import { RemediationEvidenceProvider } from './remediation-evidence.provider';
+import { RemediationExecutionProvider } from './remediation-execution.provider';
 import { RemediationsService } from './remediations.service';
 import type {
   ClaimRemediationResult,
   RemediationAuthorizationResult,
+  RemediationOutcomeResult,
   SafeRemediationAttempt,
 } from './remediations.types';
 
@@ -32,6 +39,7 @@ export class RemediationsController {
   constructor(
     private readonly remediationsService: RemediationsService,
     private readonly evidenceProvider: RemediationEvidenceProvider,
+    private readonly executionProvider: RemediationExecutionProvider,
   ) {}
 
   @Get(':id')
@@ -67,6 +75,47 @@ export class RemediationsController {
     return this.remediationsService.claim({
       attemptId: id,
       evidence,
+    });
+  }
+
+  @Post(':id/accepted')
+  @HttpCode(HttpStatus.OK)
+  async reportAccepted(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReportAcceptedDto,
+  ): Promise<RemediationOutcomeResult> {
+    await this.executionProvider.verifyOutcome();
+    return this.remediationsService.reportAccepted({
+      attemptId: id,
+      claimToken: dto.claimToken,
+    });
+  }
+
+  @Post(':id/failed')
+  @HttpCode(HttpStatus.OK)
+  async reportFailed(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReportFailedDto,
+  ): Promise<RemediationOutcomeResult> {
+    await this.executionProvider.verifyOutcome();
+    return this.remediationsService.reportFailed({
+      attemptId: id,
+      claimToken: dto.claimToken,
+      failureCode: dto.failureCode,
+    });
+  }
+
+  @Post(':id/ambiguous')
+  @HttpCode(HttpStatus.OK)
+  async reportAmbiguous(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: ReportAmbiguousDto,
+  ): Promise<RemediationOutcomeResult> {
+    await this.executionProvider.verifyOutcome();
+    return this.remediationsService.reportAmbiguous({
+      attemptId: id,
+      claimToken: dto.claimToken,
+      failureCode: dto.failureCode,
     });
   }
 }
