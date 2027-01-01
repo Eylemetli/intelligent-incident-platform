@@ -329,7 +329,10 @@ describe('RemediationEvidenceProvider & RemediationExecutionProvider', () => {
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (input: RequestInfo | URL) => {
         const url = String(input);
-        if (url.includes('order-service') && url.includes('/health/')) {
+        if (url.startsWith('http://10.1.0.42:3002/health/live')) {
+          return new Response('', { status: 200 });
+        }
+        if (url.startsWith('http://10.1.0.42:3002/health/ready')) {
           return new Response('', { status: 503 });
         }
         if (url.includes('/health/ready')) {
@@ -377,6 +380,16 @@ describe('RemediationEvidenceProvider & RemediationExecutionProvider', () => {
       { get: () => 'http://prometheus:9090' } as unknown as ConfigService,
       cfg,
     );
+    jest
+      .spyOn(
+        provider as unknown as {
+          resolveTargetPod: (
+            svc: string,
+          ) => Promise<{ podIp: string; nodeName: string } | null>;
+        },
+        'resolveTargetPod',
+      )
+      .mockResolvedValue({ podIp: '10.1.0.42', nodeName: 'docker-desktop' });
     const evidence = await provider.getTrustedEvidence({
       operation: 'authorize',
       incidentId,

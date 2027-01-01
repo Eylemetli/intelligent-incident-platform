@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import https from 'node:https';
 import {
   Inject,
   Injectable,
@@ -103,6 +105,14 @@ export class RemediationEvidenceProvider {
     }
 
     const now = new Date();
+    const targetPort = SERVICE_ENDPOINTS[targetService]?.port;
+    const targetPod = await this.resolveTargetPod(targetService);
+    if (!targetPod || !targetPort) {
+      throw new ServiceUnavailableException(
+        'Trusted remediation evidence is unavailable',
+      );
+    }
+
     const [
       pgOk,
       targetLive,
@@ -119,8 +129,8 @@ export class RemediationEvidenceProvider {
       pidPressureSample,
     ] = await Promise.all([
       this.checkPostgres(),
-      this.probeHealth(targetService, 'live'),
-      this.probeHealth(targetService, 'ready'),
+      this.probePodHealth(targetPod.podIp, targetPort, 'live'),
+      this.probePodHealth(targetPod.podIp, targetPort, 'ready'),
       this.queryProm(
         prometheusUrl,
         `ALERTS{alertname="${incident.alertName}",alertstate="firing",source_service="${targetService}"}`,
@@ -147,19 +157,19 @@ export class RemediationEvidenceProvider {
       ),
       this.queryProm(
         prometheusUrl,
-        'kube_node_status_condition{condition="Ready",status="true"}',
+        `kube_node_status_condition{node="${targetPod.nodeName}",condition="Ready",status="true"}`,
       ),
       this.queryProm(
         prometheusUrl,
-        'kube_node_status_condition{condition="MemoryPressure",status="true"}',
+        `kube_node_status_condition{node="${targetPod.nodeName}",condition="MemoryPressure",status="true"}`,
       ),
       this.queryProm(
         prometheusUrl,
-        'kube_node_status_condition{condition="DiskPressure",status="true"}',
+        `kube_node_status_condition{node="${targetPod.nodeName}",condition="DiskPressure",status="true"}`,
       ),
       this.queryProm(
         prometheusUrl,
-        'kube_node_status_condition{condition="PIDPressure",status="true"}',
+        `kube_node_status_condition{node="${targetPod.nodeName}",condition="PIDPressure",status="true"}`,
       ),
     ]);
 
@@ -167,6 +177,8 @@ export class RemediationEvidenceProvider {
       !alertSample ||
       !desiredSample ||
       !availableSample ||
+      !updatedSample ||
+      !replicasSample ||
       !nodeReadySample ||
       !memPressureSample ||
       !diskPressureSample ||
@@ -187,8 +199,8 @@ export class RemediationEvidenceProvider {
 
     const desiredReplicas = desiredSample.value;
     const availableReplicas = availableSample.value;
-    const updatedReplicas = updatedSample?.value ?? desiredReplicas;
-    const currentReplicas = replicasSample?.value ?? desiredReplicas;
+    const updatedReplicas = updatedSample.value;
+    const currentReplicas = replicasSample.value;
 
     return {
       targetService,
@@ -234,6 +246,94 @@ export class RemediationEvidenceProvider {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  private async resolveTargetPod(
+    targetService: string,
+  ): Promise<{ podIp: string; nodeName: string } | null> {
+    try {
+      const token = readFileSync(
+        '/var/run/secrets/kubernetes.io/serviceaccount/token',
+        'utf8',
+      ).trim();
+      const ca = readFileSync(
+        '/var/run/secrets/kubernetes.io/serviceaccount/ca.crt',
+        'utf8',
+      );
+      const host =
+        process.env.KUBERNETES_SERVICE_HOST ?? 'kubernetes.default.svc';
+      const port = Number(process.env.KUBERNETES_SERVICE_PORT ?? 443);
+      const path = `/api/v1/namespaces/incidentops/pods?labelSelector=${encodeURIComponent(`app.kubernetes.io/name=${targetService}`)}`;
+
+      const body = await new Promise<string>((resolve, reject) => {
+        const req = https.request(
+          {
+            hostname: host,
+            port,
+            path,
+            method: 'GET',
+            ca,
+            rejectUnauthorized: true,
+            timeout: 2000,
+            headers: {
+              Authorization: `Bearer ${token}`,
+              Accept: 'application/json',
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => {
+              if ((res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300) {
+                resolve(Buffer.concat(chunks).toString('utf8'));
+              } else {
+                reject(new Error('Failed to list target pods'));
+              }
+            });
+          },
+        );
+        req.on('error', reject);
+        req.end();
+      });
+
+      const parsed = JSON.parse(body) as {
+        items?: Array<{
+          metadata?: { deletionTimestamp?: string };
+          status?: { podIP?: string };
+          spec?: { nodeName?: string };
+        }>;
+      };
+      const active = parsed.items?.find(
+        (p) => !p.metadata?.deletionTimestamp && p.status?.podIP && p.spec?.nodeName,
+      );
+      if (!active?.status?.podIP || !active?.spec?.nodeName) {
+        return null;
+      }
+      return { podIp: active.status.podIP, nodeName: active.spec.nodeName };
+    } catch {
+      return null;
+    }
+  }
+
+  private async probePodHealth(
+    podIp: string,
+    port: number,
+    kind: 'live' | 'ready',
+  ): Promise<HealthSignalState> {
+    try {
+      const res = await fetch(`http://${podIp}:${port}/health/${kind}`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (res.ok) {
+        return 'healthy';
+      }
+      if (res.status >= 500 && res.status < 600) {
+        return 'unhealthy';
+      }
+      return 'unknown';
+    } catch {
+      return 'unreachable';
     }
   }
 
