@@ -264,7 +264,7 @@ export class RemediationEvidenceProvider {
       const host =
         process.env.KUBERNETES_SERVICE_HOST ?? 'kubernetes.default.svc';
       const port = Number(process.env.KUBERNETES_SERVICE_PORT ?? 443);
-      const path = `/api/v1/namespaces/incidentops/pods?labelSelector=${encodeURIComponent(`app.kubernetes.io/name=${targetService}`)}`;
+      const path = `/api/v1/namespaces/incidentops/pods?labelSelector=${encodeURIComponent(`app=${targetService}`)}`;
 
       const body = await new Promise<string>((resolve, reject) => {
         const req = https.request(
