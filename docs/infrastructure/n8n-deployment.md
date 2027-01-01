@@ -272,3 +272,13 @@ All endpoints require `X-Remediation-Service-Key` (>= 32 chars, distinct from `I
 - Pending migrations and backend changes have not been deployed to Kubernetes.
 - Runtime network isolation (`NetworkPolicy` enforcement) and external infrastructure logging checks remain pending in **Step 102.4.7**.
 - n8n remediation workflow is not implemented; automated remediation must remain disabled.
+
+## Step 102.4.6.1 — Isolated PostgreSQL Concurrency Test Environment (Prepared Locally, Not Started)
+- **Isolated Docker Compose:** `infrastructure/docker-compose.remediation-test.yml` defines `incidentops-remediation-pg-test` (`postgres:17@sha256:3b0cda93be7c8dba2ed484d19393d93845dc3dafb88973e248ba8e6d99d784e1`) with `command: ["postgres", "-c", "incidentops.remediation_test_container=true"]`, bound to `127.0.0.1:${REMEDIATION_TEST_DB_PORT:-5439}`, ephemeral `tmpfs` storage, `256m` memory limit, `0.5` CPU, and `pg_isready` healthcheck.
+- **Test Database Safety & Harness:** `backend/incident-service/test/remediation-pg-test.harness.ts` (outside `dist/` production build) requires `REMEDIATION_PG_TEST_ENABLED=true`, `host=127.0.0.1`, `username=remediation_test`, `REMEDIATION_TEST_DB_PASSWORD`, and `database=incident_remediation_test`, and verifies `current_database()`, `current_user`, and `incidentops.remediation_test_container='true'` before migrations and inside transactional fixture cleanup (`NotificationDelivery` → `RemediationAttempt` → `Incident`).
+- **Dedicated Jest Script:** `pnpm --dir backend/incident-service test` excludes `*.pg-concurrency.spec.ts`; `pnpm --dir backend/incident-service test:remediation-pg` runs `**/*.pg-concurrency.spec.ts` sequentially and fails if no matching tests exist.
+- **Manual PowerShell Commands:**
+  - Start: `docker compose -f infrastructure/docker-compose.remediation-test.yml up -d --wait`
+  - Run tests (Step 102.4.6.2): `$env:REMEDIATION_PG_TEST_ENABLED='true'; $env:REMEDIATION_TEST_DB_USER='remediation_test'; $env:REMEDIATION_TEST_DB_PASSWORD='remediation_test_pw'; $env:REMEDIATION_TEST_DB_NAME='incident_remediation_test'; pnpm --dir backend/incident-service test:remediation-pg`
+  - Cleanup: `docker compose -f infrastructure/docker-compose.remediation-test.yml down -v`
+- **Status:** Environment prepared and Compose config validated; containers not started and PostgreSQL concurrency tests not yet implemented.
