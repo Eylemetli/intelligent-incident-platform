@@ -175,15 +175,17 @@ export class RemediationPolicyService {
             return reject('EVIDENCE_CONTRADICTORY', 'Target service appears healthy.');
         }
 
+        const livenessKnown =
+            ev.liveness.state === 'unhealthy' || ev.liveness.state === 'healthy';
         if (
-            ev.liveness.state !== 'unhealthy' ||
+            !livenessKnown ||
             ev.readiness.state !== 'unhealthy' ||
             ev.independentFailureObserved.state !== 'unhealthy' ||
             ev.deployment.availableReplicas !== 0
         ) {
             return reject(
                 'INSUFFICIENT_FAILURE_EVIDENCE',
-                'Confirmed application liveness failure, independent failure evidence, and zero available replicas are required.',
+                'Confirmed application readiness failure, independent failure evidence, and zero available replicas are required.',
             );
         }
 

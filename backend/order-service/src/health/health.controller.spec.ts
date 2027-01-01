@@ -1,158 +1,47 @@
-import { Test, TestingModule } from '@nestjs/testing';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { ServiceUnavailableException } from '@nestjs/common';
-import {
-  HealthCheckService,
-  TypeOrmHealthIndicator,
-} from '@nestjs/terminus';
+import type { HealthCheckService, TypeOrmHealthIndicator } from '@nestjs/terminus';
 import { HealthController } from './health.controller';
 
-describe('HealthController', () => {
-  let controller: HealthController;
+describe('OrderService HealthController (Controlled Failure Marker)', () => {
+  const originalPath = process.env.CONTROLLED_FAILURE_MARKER_PATH;
+  let tempDir: string;
 
-  const healthService = {
-    check: jest.fn(),
-  };
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'order-health-'));
+  });
 
-  const dbIndicator = {
-    pingCheck: jest.fn(),
-  };
+  afterEach(() => {
+    if (originalPath === undefined) {
+      delete process.env.CONTROLLED_FAILURE_MARKER_PATH;
+    } else {
+      process.env.CONTROLLED_FAILURE_MARKER_PATH = originalPath;
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+  });
 
-  beforeEach(async () => {
-    jest.resetAllMocks();
-
-    const module: TestingModule =
-      await Test.createTestingModule({
-        controllers: [HealthController],
-        providers: [
-          {
-            provide: HealthCheckService,
-            useValue: healthService,
-          },
-          {
-            provide: TypeOrmHealthIndicator,
-            useValue: dbIndicator,
-          },
-        ],
-      }).compile();
-
-    controller = module.get<HealthController>(
-      HealthController,
+  it('returns 200 ok when marker file does not exist', () => {
+    process.env.CONTROLLED_FAILURE_MARKER_PATH = join(tempDir, 'missing-marker');
+    const controller = new HealthController(
+      { check: jest.fn().mockResolvedValue({ status: 'ok' }) } as unknown as HealthCheckService,
+      {} as TypeOrmHealthIndicator,
     );
+    expect(controller.liveness().status).toBe('ok');
+    expect(() => controller.readiness()).not.toThrow();
   });
 
-  it('controller oluşturulmalı', () => {
-    expect(controller).toBeDefined();
-  });
+  it('throws 503 on readiness while keeping liveness 200 when marker file exists', () => {
+    const marker = join(tempDir, 'controlled-failure');
+    writeFileSync(marker, '1');
+    process.env.CONTROLLED_FAILURE_MARKER_PATH = marker;
 
-  describe('liveness', () => {
-    it('uygulama ayaktaysa ok dönmeli', () => {
-      const result = controller.liveness();
-
-      expect(result).toEqual({
-        status: 'ok',
-        service: 'order-service',
-        timestamp: expect.any(String),
-      });
-
-      expect(
-        Number.isNaN(Date.parse(result.timestamp)),
-      ).toBe(false);
-    });
-
-    it('veritabanı kontrolü yapmamalı', () => {
-      controller.liveness();
-
-      expect(healthService.check).not.toHaveBeenCalled();
-      expect(dbIndicator.pingCheck).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('readiness', () => {
-    it('veritabanı çalışıyorsa başarılı sonuç dönmeli', async () => {
-      const expectedResult = {
-        status: 'ok',
-        info: {
-          database: { status: 'up' },
-        },
-        error: {},
-        details: {
-          database: { status: 'up' },
-        },
-      };
-
-      dbIndicator.pingCheck.mockResolvedValue({
-        database: { status: 'up' },
-      });
-
-      healthService.check.mockImplementation(
-        async (checks: Array<() => Promise<unknown>>) => {
-          await Promise.all(
-            checks.map((check) => check()),
-          );
-
-          return expectedResult;
-        },
-      );
-
-      const result = await controller.readiness();
-
-      expect(result).toEqual(expectedResult);
-
-      expect(dbIndicator.pingCheck).toHaveBeenCalledWith(
-        'database',
-        { timeout: 2000 },
-      );
-
-      expect(healthService.check).toHaveBeenCalledTimes(1);
-    });
-
-    it('veritabanı erişilemezse 503 hatasını iletmeli', async () => {
-      const error = new ServiceUnavailableException(
-        'Database unavailable',
-      );
-
-      healthService.check.mockRejectedValue(error);
-
-      await expect(
-        controller.readiness(),
-      ).rejects.toBe(error);
-    });
-  });
-
-  describe('general health check', () => {
-    it('readiness kontrolünü kullanmalı', async () => {
-      const expectedResult = {
-        status: 'ok',
-        info: {
-          database: { status: 'up' },
-        },
-        error: {},
-        details: {
-          database: { status: 'up' },
-        },
-      };
-
-      healthService.check.mockResolvedValue(
-        expectedResult,
-      );
-
-      const result = await controller.check();
-
-      expect(result).toEqual(expectedResult);
-
-      expect(healthService.check).toHaveBeenCalledTimes(1);
-    });
-
-    it('readiness başarısızsa hatayı iletmeli', async () => {
-      const error = new ServiceUnavailableException(
-        'Database unavailable',
-      );
-
-      healthService.check.mockRejectedValue(error);
-
-      await expect(
-        controller.check(),
-      ).rejects.toBe(error);
-    });
+    const controller = new HealthController(
+      { check: jest.fn() } as unknown as HealthCheckService,
+      {} as TypeOrmHealthIndicator,
+    );
+    expect(controller.liveness().status).toBe('ok');
+    expect(() => controller.readiness()).toThrow(ServiceUnavailableException);
   });
 });

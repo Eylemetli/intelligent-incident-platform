@@ -150,11 +150,11 @@ describe('RemediationPolicyService (Hardened)', () => {
         expect(svc.evaluate(makeInput({ evidence: evNoIndep })).reasonCode).toBe('INSUFFICIENT_FAILURE_EVIDENCE');
     });
 
-    it('rejects healthy liveness or unreachable liveness with zero available replicas', () => {
+    it('allows corroborated persistent readiness failure with healthy liveness but rejects unreachable liveness', () => {
         const svc = makeService(true);
         const evHealthyLive = makeEvidence();
         evHealthyLive.liveness.state = 'healthy';
-        expect(svc.evaluate(makeInput({ evidence: evHealthyLive })).reasonCode).toBe('INSUFFICIENT_FAILURE_EVIDENCE');
+        expect(svc.evaluate(makeInput({ evidence: evHealthyLive })).reasonCode).toBe('ALLOWED');
 
         const evUnreachLive = makeEvidence();
         evUnreachLive.liveness.state = 'unreachable';
