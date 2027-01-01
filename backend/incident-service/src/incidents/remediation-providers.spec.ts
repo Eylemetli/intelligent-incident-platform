@@ -329,6 +329,22 @@ describe('RemediationEvidenceProvider & RemediationExecutionProvider', () => {
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.includes('/api/v2/alerts')) {
+          return new Response(
+            JSON.stringify([
+              {
+                fingerprint: 'fp-ctrl-1',
+                startsAt: incident.alertStartsAt.toISOString(),
+                status: { state: 'active' },
+                labels: {
+                  alertname: 'ServiceDown',
+                  source_service: 'order-service',
+                },
+              },
+            ]),
+            { status: 200 },
+          );
+        }
         if (url.startsWith('http://10.1.0.42:3002/health/live')) {
           return new Response('', { status: 200 });
         }
@@ -407,6 +423,17 @@ describe('RemediationEvidenceProvider & RemediationExecutionProvider', () => {
 
     expect(decision.allowed).toBe(true);
     expect(decision.reasonCode).toBe('ALLOWED');
+
+    const staleDecision = policy.evaluate({
+      incident: {
+        ...incident,
+        alertStartsAt: new Date(incident.alertStartsAt.getTime() - 120_000),
+      },
+      targetService: 'order-service',
+      action: RemediationAction.DEPLOYMENT_RESTART,
+      evidence,
+    });
+    expect(staleDecision.allowed).toBe(false);
     fetchSpy.mockRestore();
   });
 });

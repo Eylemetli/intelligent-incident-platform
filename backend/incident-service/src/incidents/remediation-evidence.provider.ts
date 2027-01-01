@@ -105,6 +105,20 @@ export class RemediationEvidenceProvider {
     }
 
     const now = new Date();
+    const alertmanagerUrl =
+      this.configService?.get<string>('ALERTMANAGER_URL')?.trim() ||
+      'http://kube-prometheus-stack-alertmanager.monitoring.svc.cluster.local:9093';
+    const activeAlert = await this.queryAlertmanager(
+      alertmanagerUrl,
+      incident.alertName,
+      targetService,
+    );
+    if (!activeAlert) {
+      throw new ServiceUnavailableException(
+        'Trusted active alert evidence is unavailable',
+      );
+    }
+
     const targetPort = SERVICE_ENDPOINTS[targetService]?.port;
     const targetPod = await this.resolveTargetPod(targetService);
     if (!targetPod || !targetPort) {
@@ -206,9 +220,9 @@ export class RemediationEvidenceProvider {
       targetService,
       deploymentNamespace: 'incidentops',
       deploymentName: targetService,
-      alertName: incident.alertName,
-      alertFingerprint: incident.alertFingerprint,
-      alertStartsAt: incident.alertStartsAt,
+      alertName: activeAlert.alertName,
+      alertFingerprint: activeAlert.fingerprint,
+      alertStartsAt: activeAlert.startsAt,
       alertFiring: alertSample.value === 1,
       alertObservedAt: alertSample.observedAt,
       liveness: { state: targetLive, observedAt: now },
@@ -246,6 +260,57 @@ export class RemediationEvidenceProvider {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  private async queryAlertmanager(
+    alertmanagerUrl: string,
+    alertName: string,
+    targetService: string,
+  ): Promise<{
+    alertName: string;
+    fingerprint: string;
+    startsAt: Date;
+  } | null> {
+    try {
+      const res = await fetch(`${alertmanagerUrl}/api/v2/alerts?active=true`, {
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!res.ok) {
+        return null;
+      }
+      const alerts = (await res.json()) as Array<{
+        fingerprint?: string;
+        startsAt?: string;
+        status?: { state?: string };
+        labels?: {
+          alertname?: string;
+          source_service?: string;
+          service?: string;
+        };
+      }>;
+      const matching = alerts.filter(
+        (a) =>
+          a.status?.state === 'active' &&
+          a.labels?.alertname === alertName &&
+          (a.labels?.source_service ?? a.labels?.service) === targetService &&
+          typeof a.fingerprint === 'string' &&
+          typeof a.startsAt === 'string',
+      );
+      if (matching.length !== 1) {
+        return null;
+      }
+      const startsAt = new Date(matching[0].startsAt!);
+      if (Number.isNaN(startsAt.getTime())) {
+        return null;
+      }
+      return {
+        alertName,
+        fingerprint: matching[0].fingerprint!,
+        startsAt,
+      };
+    } catch {
+      return null;
     }
   }
 
