@@ -525,5 +525,171 @@ describe('RemediationsController (HTTP Integration)', () => {
       expect(res.headers['cache-control']).toBe('no-store');
       expect(mockRemediationsService.reportAmbiguous).not.toHaveBeenCalled();
     });
+
+    it.each(outcomeCases)(
+      'POST /internal/remediations/:id/$endpoint rejects missing auth with 401 and no-store',
+      async ({ endpoint, validBody }) => {
+        const res = await request(app.getHttpServer())
+          .post(`/internal/remediations/${validId}/${endpoint}`)
+          .send(validBody);
+
+        expect(res.status).toBe(401);
+        expect(res.headers['cache-control']).toBe('no-store');
+      },
+    );
+
+    it('rejects duplicate X-Remediation-Service-Key headers with 401 and no-store', async () => {
+      const res = await request(app.getHttpServer())
+        .get(`/internal/remediations/${validId}`)
+        .set('X-Remediation-Service-Key', [validKey, validKey]);
+
+      expect(res.status).toBe(401);
+      expect(res.headers['cache-control']).toBe('no-store');
+    });
+
+    it('passes typed identity context to RemediationEvidenceProvider and RemediationExecutionProvider', async () => {
+      const evidenceSpy = jest.spyOn(
+        app.get(RemediationEvidenceProvider),
+        'getTrustedEvidence',
+      );
+      const executionSpy = jest.spyOn(
+        app.get(RemediationExecutionProvider),
+        'verifyOutcome',
+      );
+
+      await request(app.getHttpServer())
+        .post('/internal/remediations/authorize')
+        .set('X-Remediation-Service-Key', validKey)
+        .send({
+          incidentId,
+          targetService: 'order-service',
+          action: RemediationAction.DEPLOYMENT_RESTART,
+          idempotencyKey: 'idem-ctx-1',
+        });
+
+      expect(evidenceSpy).toHaveBeenCalledWith({
+        operation: 'authorize',
+        incidentId,
+        targetService: 'order-service',
+        action: RemediationAction.DEPLOYMENT_RESTART,
+      });
+
+      await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/claim`)
+        .set('X-Remediation-Service-Key', validKey)
+        .send({});
+
+      expect(evidenceSpy).toHaveBeenCalledWith({
+        operation: 'claim',
+        attemptId: validId,
+      });
+
+      await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/failed`)
+        .set('X-Remediation-Service-Key', validKey)
+        .send({
+          claimToken: validClaimToken,
+          failureCode: 'K8S_FORBIDDEN',
+        });
+
+      expect(executionSpy).toHaveBeenCalledWith({
+        attemptId: validId,
+        outcome: 'failed',
+        failureCode: 'K8S_FORBIDDEN',
+        claimToken: validClaimToken,
+      });
+    });
+
+    it('does not expose synthetic sensitive markers in HTTP responses or application logs', async () => {
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();
+      const consoleLogSpy = jest.spyOn(console, 'log').mockImplementation();
+      const syntheticSecret = 'SYNTHETIC_SECRET_TOKEN_999';
+
+      const res = await request(app.getHttpServer())
+        .post(`/internal/remediations/${validId}/accepted`)
+        .set('X-Remediation-Service-Key', validKey)
+        .send({
+          claimToken: syntheticSecret,
+          SECRET_PROP: syntheticSecret,
+        });
+
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(JSON.stringify(res.body)).not.toContain(syntheticSecret);
+      expect(JSON.stringify(res.body)).not.toContain('SECRET_PROP');
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+      expect(consoleLogSpy).not.toHaveBeenCalled();
+
+      consoleErrorSpy.mockRestore();
+      consoleLogSpy.mockRestore();
+    });
+
+    it('verifies GET 200 and fail-closed 503 on all five mutation endpoints when REMEDIATION_ENABLED=false', async () => {
+      const disabledMod = await Test.createTestingModule({
+        controllers: [RemediationsController],
+        providers: [
+          RemediationInternalGuard,
+          RemediationEvidenceProvider,
+          RemediationExecutionProvider,
+          { provide: RemediationsService, useValue: mockRemediationsService },
+          {
+            provide: ConfigService,
+            useValue: {
+              get: (k: string) =>
+                k === 'REMEDIATION_SERVICE_KEY'
+                  ? validKey
+                  : k === 'REMEDIATION_ENABLED'
+                    ? false
+                    : undefined,
+            },
+          },
+        ],
+      }).compile();
+      const disabledApp = disabledMod.createNestApplication<NestExpressApplication>();
+      await disabledApp.init();
+
+      mockRemediationsService.getAttemptById.mockResolvedValueOnce(safeAttempt);
+      const getRes = await request(disabledApp.getHttpServer())
+        .get(`/internal/remediations/${validId}`)
+        .set('X-Remediation-Service-Key', validKey);
+      expect(getRes.status).toBe(200);
+
+      const authRes = await request(disabledApp.getHttpServer())
+        .post('/internal/remediations/authorize')
+        .set('X-Remediation-Service-Key', validKey)
+        .send({
+          incidentId,
+          targetService: 'order-service',
+          action: RemediationAction.DEPLOYMENT_RESTART,
+          idempotencyKey: 'idem-disabled-1',
+        });
+      expect(authRes.status).toBe(503);
+
+      const claimRes = await request(disabledApp.getHttpServer())
+        .post(`/internal/remediations/${validId}/claim`)
+        .set('X-Remediation-Service-Key', validKey)
+        .send({});
+      expect(claimRes.status).toBe(503);
+
+      for (const [ep, body] of [
+        ['accepted', { claimToken: validClaimToken }],
+        ['failed', { claimToken: validClaimToken, failureCode: 'K8S_FORBIDDEN' }],
+        ['ambiguous', { claimToken: validClaimToken, failureCode: 'K8S_REQUEST_TIMEOUT' }],
+      ] as const) {
+        const outRes = await request(disabledApp.getHttpServer())
+          .post(`/internal/remediations/${validId}/${ep}`)
+          .set('X-Remediation-Service-Key', validKey)
+          .send(body);
+        expect(outRes.status).toBe(503);
+      }
+
+      expect(mockRemediationsService.authorize).not.toHaveBeenCalled();
+      expect(mockRemediationsService.claim).not.toHaveBeenCalled();
+      expect(mockRemediationsService.reportAccepted).not.toHaveBeenCalled();
+      expect(mockRemediationsService.reportFailed).not.toHaveBeenCalled();
+      expect(mockRemediationsService.reportAmbiguous).not.toHaveBeenCalled();
+
+      await disabledApp.close();
+    });
   });
 });

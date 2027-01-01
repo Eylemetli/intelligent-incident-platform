@@ -19,6 +19,7 @@ import type { NextFunction, Request, Response } from 'express';
 import helmet from 'helmet';
 import http from 'node:http';
 import { AddressInfo } from 'node:net';
+import { PassThrough } from 'node:stream';
 import request from 'supertest';
 import { RemediationInternalGuard } from '../auth/guards/remediation-internal.guard';
 import { GlobalExceptionFilter } from '../common/filters/global-exception.filter';
@@ -162,6 +163,18 @@ describe('Remediation HTTP Validation Layer (Integration)', () => {
 
         app = mod.createNestApplication<NestExpressApplication>({ bodyParser: false });
         app.use(helmet());
+        app.use((req: Request, res: Response, next: NextFunction) => {
+            if (isRemediationPath(req.path)) {
+                res.setHeader('Cache-Control', 'no-store');
+            }
+            next();
+        });
+        app.enableCors({
+            origin: 'http://localhost:3000',
+            methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+            allowedHeaders: ['Content-Type', 'Authorization'],
+            credentials: false,
+        });
         app.use(REMEDIATION_ROUTE_PREFIX, createRemediationHttpMiddleware());
         const defaultJsonParser = bodyParser.json();
         const defaultUrlencodedParser = bodyParser.urlencoded({ extended: true });
@@ -661,6 +674,24 @@ describe('Remediation HTTP Validation Layer (Integration)', () => {
             expect(claimCalls).toBe(1);
         });
 
+        it('accepts empty chunked request on claim with 200 and no-store', async () => {
+            const res = await sendRawHttpRequest({
+                port,
+                path: '/internal/remediations/claim',
+                headers: {
+                    'X-Remediation-Service-Key': validKey,
+                    'Content-Type': 'application/json',
+                    'Transfer-Encoding': 'chunked',
+                },
+                body: '',
+            });
+
+            expect(res.status).toBe(200);
+            expect(JSON.parse(res.body)).toEqual({ ok: true });
+            expect(res.headers['cache-control']).toBe('no-store');
+            expect(claimCalls).toBe(1);
+        });
+
         it('handles client-aborted request without handler execution or unhandled errors', async () => {
             await new Promise<void>((resolve) => {
                 const req = http.request({
@@ -840,6 +871,55 @@ describe('Remediation HTTP Validation Layer (Integration)', () => {
             expect(res.status).toBe(200);
             expect(res.headers['cache-control']).toBe('no-store');
             expect(claimCalls).toBe(1);
+        });
+
+        it('rejects framed request when parser stub skips without populating req.body', () => {
+            const middleware = createRemediationHttpMiddleware((_req, _res, cb) => cb());
+            const req = {
+                headers: {
+                    'content-type': 'application/json',
+                    'content-length': '2',
+                },
+                body: undefined,
+            } as unknown as Request;
+            const statusMock = jest.fn().mockReturnThis();
+            const jsonMock = jest.fn();
+            const setHeaderMock = jest.fn();
+            const res = {
+                setHeader: setHeaderMock,
+                status: statusMock,
+                json: jsonMock,
+            } as unknown as Response;
+            const next = jest.fn();
+
+            middleware(req, res, next);
+
+            expect(setHeaderMock).toHaveBeenCalledWith('Cache-Control', 'no-store');
+            expect(statusMock).toHaveBeenCalledWith(400);
+            expect(jsonMock).toHaveBeenCalledWith({
+                statusCode: 400,
+                error: 'Bad Request',
+                message: 'Invalid remediation request',
+            });
+            expect(next).not.toHaveBeenCalled();
+        });
+
+        it('sets Cache-Control: no-store on CORS preflight OPTIONS for remediation routes without affecting unrelated routes', async () => {
+            const remRes = await request(app.getHttpServer())
+                .options('/internal/remediations/claim')
+                .set('Origin', 'http://localhost:3000')
+                .set('Access-Control-Request-Method', 'POST');
+
+            expect(remRes.status).toBe(204);
+            expect(remRes.headers['cache-control']).toBe('no-store');
+
+            const unrelatedRes = await request(app.getHttpServer())
+                .options('/test-unrelated/check')
+                .set('Origin', 'http://localhost:3000')
+                .set('Access-Control-Request-Method', 'POST');
+
+            expect(unrelatedRes.status).toBe(204);
+            expect(unrelatedRes.headers['cache-control']).toBeUndefined();
         });
     });
 });

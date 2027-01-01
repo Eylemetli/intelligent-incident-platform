@@ -20,6 +20,13 @@ async function bootstrap() {
   app.enableShutdownHooks();
   // HTTP güvenlik başlıklarını etkinleştir.
   app.use(helmet());
+  // Ensure Cache-Control: no-store on all remediation routes including CORS preflight.
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (isRemediationPath(req.path)) {
+      res.setHeader('Cache-Control', 'no-store');
+    }
+    next();
+  });
   // Yalnızca izin verilen frontend adreslerinden erişim sağla.
   app.enableCors({
     origin: (process.env.CORS_ORIGINS ?? 'http://localhost:3000')

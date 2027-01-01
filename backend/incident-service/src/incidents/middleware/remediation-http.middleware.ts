@@ -103,7 +103,15 @@ const remediationJsonParser = bodyParser.json({
   },
 });
 
-export function createRemediationHttpMiddleware() {
+export type RemediationJsonParser = (
+  req: Request,
+  res: Response,
+  next: (err?: unknown) => void,
+) => void;
+
+export function createRemediationHttpMiddleware(
+  jsonParser: RemediationJsonParser = remediationJsonParser,
+) {
   return (req: Request, res: Response, next: NextFunction): void => {
     res.setHeader('Cache-Control', 'no-store');
 
@@ -124,8 +132,16 @@ export function createRemediationHttpMiddleware() {
       return;
     }
 
-    remediationJsonParser(req, res, (err?: unknown) => {
+    jsonParser(req, res, (err?: unknown) => {
       if (!err) {
+        if ((req as Request & { body?: unknown }).body === undefined) {
+          res.status(400).json({
+            statusCode: 400,
+            error: 'Bad Request',
+            message: 'Invalid remediation request',
+          });
+          return;
+        }
         next();
         return;
       }

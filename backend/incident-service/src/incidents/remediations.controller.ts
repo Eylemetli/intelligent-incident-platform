@@ -55,7 +55,12 @@ export class RemediationsController {
   async authorize(
     @Body() dto: AuthorizeRemediationDto,
   ): Promise<RemediationAuthorizationResult> {
-    const evidence = await this.evidenceProvider.getTrustedEvidence();
+    const evidence = await this.evidenceProvider.getTrustedEvidence({
+      operation: 'authorize',
+      incidentId: dto.incidentId,
+      targetService: dto.targetService,
+      action: dto.action,
+    });
     return this.remediationsService.authorize({
       incidentId: dto.incidentId,
       targetService: dto.targetService,
@@ -71,7 +76,10 @@ export class RemediationsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body(EmptyClaimBodyPipe) _body: unknown,
   ): Promise<ClaimRemediationResult> {
-    const evidence = await this.evidenceProvider.getTrustedEvidence();
+    const evidence = await this.evidenceProvider.getTrustedEvidence({
+      operation: 'claim',
+      attemptId: id,
+    });
     return this.remediationsService.claim({
       attemptId: id,
       evidence,
@@ -84,7 +92,11 @@ export class RemediationsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ReportAcceptedDto,
   ): Promise<RemediationOutcomeResult> {
-    await this.executionProvider.verifyOutcome();
+    await this.executionProvider.verifyOutcome({
+      attemptId: id,
+      outcome: 'accepted',
+      claimToken: dto.claimToken,
+    });
     return this.remediationsService.reportAccepted({
       attemptId: id,
       claimToken: dto.claimToken,
@@ -97,7 +109,12 @@ export class RemediationsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ReportFailedDto,
   ): Promise<RemediationOutcomeResult> {
-    await this.executionProvider.verifyOutcome();
+    await this.executionProvider.verifyOutcome({
+      attemptId: id,
+      outcome: 'failed',
+      failureCode: dto.failureCode,
+      claimToken: dto.claimToken,
+    });
     return this.remediationsService.reportFailed({
       attemptId: id,
       claimToken: dto.claimToken,
@@ -111,7 +128,12 @@ export class RemediationsController {
     @Param('id', ParseUUIDPipe) id: string,
     @Body() dto: ReportAmbiguousDto,
   ): Promise<RemediationOutcomeResult> {
-    await this.executionProvider.verifyOutcome();
+    await this.executionProvider.verifyOutcome({
+      attemptId: id,
+      outcome: 'ambiguous',
+      failureCode: dto.failureCode,
+      claimToken: dto.claimToken,
+    });
     return this.remediationsService.reportAmbiguous({
       attemptId: id,
       claimToken: dto.claimToken,
