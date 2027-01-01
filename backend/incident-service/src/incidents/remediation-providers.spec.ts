@@ -3,11 +3,17 @@ import { ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { DataSource } from 'typeorm';
 import {
+  IncidentSeverity,
+  IncidentSource,
+  IncidentStatus,
+} from './entities/incident.entity';
+import {
   RemediationAction,
   RemediationStatus,
 } from './entities/remediation-attempt.entity';
 import { RemediationEvidenceProvider } from './remediation-evidence.provider';
 import { RemediationExecutionProvider } from './remediation-execution.provider';
+import { RemediationPolicyService } from './remediation-policy.service';
 import type { RemediationsService } from './remediations.service';
 
 describe('RemediationEvidenceProvider & RemediationExecutionProvider', () => {
@@ -298,5 +304,96 @@ describe('RemediationEvidenceProvider & RemediationExecutionProvider', () => {
     expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
     expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
     expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('RemediationEvidenceProvider integrates with real RemediationPolicyService for a controlled failure', async () => {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const incident = {
+      id: incidentId,
+      source: IncidentSource.MONITORING,
+      status: IncidentStatus.OPEN,
+      severity: IncidentSeverity.CRITICAL,
+      sourceService: 'order-service',
+      alertName: 'ServiceDown',
+      alertFingerprint: 'fp-ctrl-1',
+      alertStartsAt: new Date(Date.now() - 60_000),
+    };
+    const ds = {
+      query: jest.fn().mockResolvedValue([{ '?column?': 1 }]),
+      getRepository: () => ({
+        findOne: jest.fn().mockResolvedValue(incident),
+      }),
+    } as unknown as DataSource;
+
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('order-service') && url.includes('/health/')) {
+          return new Response('', { status: 503 });
+        }
+        if (url.includes('/health/ready')) {
+          return new Response('', { status: 200 });
+        }
+        if (url.includes('kube_pod_deletion_timestamp')) {
+          return new Response(
+            JSON.stringify({ status: 'success', data: { result: [] } }),
+            { status: 200 },
+          );
+        }
+        if (
+          url.includes('MemoryPressure') ||
+          url.includes('DiskPressure') ||
+          url.includes('PIDPressure') ||
+          url.includes('replicas_available')
+        ) {
+          return new Response(
+            JSON.stringify({
+              status: 'success',
+              data: { result: [{ value: [nowSec, '0'] }] },
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            status: 'success',
+            data: { result: [{ value: [nowSec, '1'] }] },
+          }),
+          { status: 200 },
+        );
+      });
+
+    const cfg = {
+      enabled: true,
+      cooldownSeconds: 900,
+      maxAttemptsPerIncident: 1,
+      evidenceMaxAgeSeconds: 60,
+      claimLeaseSeconds: 60,
+      warnings: [],
+    };
+    const provider = new RemediationEvidenceProvider(
+      ds,
+      { get: () => 'http://prometheus:9090' } as unknown as ConfigService,
+      cfg,
+    );
+    const evidence = await provider.getTrustedEvidence({
+      operation: 'authorize',
+      incidentId,
+      targetService: 'order-service',
+      action: RemediationAction.DEPLOYMENT_RESTART,
+    });
+
+    const policy = new RemediationPolicyService(cfg);
+    const decision = policy.evaluate({
+      incident,
+      targetService: 'order-service',
+      action: RemediationAction.DEPLOYMENT_RESTART,
+      evidence,
+    });
+
+    expect(decision.allowed).toBe(true);
+    expect(decision.reasonCode).toBe('ALLOWED');
+    fetchSpy.mockRestore();
   });
 });

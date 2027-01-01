@@ -16,6 +16,7 @@ import {
   RemediationAttempt,
 } from './entities/remediation-attempt.entity';
 import type {
+  HealthSignalState,
   ObservedHealthSignal,
   RemediationEvidence,
 } from './remediation-policy.types';
@@ -38,6 +39,11 @@ const SERVICE_ENDPOINTS: Record<string, { port: number }> = {
   'payment-service': { port: 3003 },
   'incident-service': { port: 3004 },
 };
+
+interface PromSample {
+  value: number;
+  observedAt: Date;
+}
 
 @Injectable()
 export class RemediationEvidenceProvider {
@@ -97,14 +103,75 @@ export class RemediationEvidenceProvider {
     }
 
     const now = new Date();
-    const [pgOk, targetLive, targetReady, promDeployment] = await Promise.all([
+    const [
+      pgOk,
+      targetLive,
+      targetReady,
+      alertSample,
+      desiredSample,
+      availableSample,
+      updatedSample,
+      replicasSample,
+      terminatingSample,
+      nodeReadySample,
+      memPressureSample,
+      diskPressureSample,
+      pidPressureSample,
+    ] = await Promise.all([
       this.checkPostgres(),
       this.probeHealth(targetService, 'live'),
       this.probeHealth(targetService, 'ready'),
-      this.queryPrometheusDeployment(prometheusUrl, targetService),
+      this.queryProm(
+        prometheusUrl,
+        `ALERTS{alertname="${incident.alertName}",alertstate="firing",source_service="${targetService}"}`,
+      ),
+      this.queryProm(
+        prometheusUrl,
+        `kube_deployment_spec_replicas{namespace="incidentops",deployment="${targetService}"}`,
+      ),
+      this.queryProm(
+        prometheusUrl,
+        `kube_deployment_status_replicas_available{namespace="incidentops",deployment="${targetService}"}`,
+      ),
+      this.queryProm(
+        prometheusUrl,
+        `kube_deployment_status_replicas_updated{namespace="incidentops",deployment="${targetService}"}`,
+      ),
+      this.queryProm(
+        prometheusUrl,
+        `kube_deployment_status_replicas{namespace="incidentops",deployment="${targetService}"}`,
+      ),
+      this.queryProm(
+        prometheusUrl,
+        `kube_pod_deletion_timestamp{namespace="incidentops",pod=~"${targetService}-.*"}`,
+      ),
+      this.queryProm(
+        prometheusUrl,
+        'kube_node_status_condition{condition="Ready",status="true"}',
+      ),
+      this.queryProm(
+        prometheusUrl,
+        'kube_node_status_condition{condition="MemoryPressure",status="true"}',
+      ),
+      this.queryProm(
+        prometheusUrl,
+        'kube_node_status_condition{condition="DiskPressure",status="true"}',
+      ),
+      this.queryProm(
+        prometheusUrl,
+        'kube_node_status_condition{condition="PIDPressure",status="true"}',
+      ),
     ]);
 
-    if (!promDeployment) {
+    if (
+      !alertSample ||
+      !desiredSample ||
+      !availableSample ||
+      !nodeReadySample ||
+      !memPressureSample ||
+      !diskPressureSample ||
+      !pidPressureSample
+    ) {
       throw new ServiceUnavailableException(
         'Trusted remediation evidence is unavailable',
       );
@@ -113,13 +180,15 @@ export class RemediationEvidenceProvider {
     const peerServices: Record<string, ObservedHealthSignal> = {};
     for (const svc of Object.keys(SERVICE_ENDPOINTS)) {
       if (svc !== targetService) {
-        const ready = await this.probeHealth(svc, 'ready');
-        peerServices[svc] = {
-          state: ready ? 'healthy' : 'unhealthy',
-          observedAt: now,
-        };
+        const state = await this.probeHealth(svc, 'ready');
+        peerServices[svc] = { state, observedAt: now };
       }
     }
+
+    const desiredReplicas = desiredSample.value;
+    const availableReplicas = availableSample.value;
+    const updatedReplicas = updatedSample?.value ?? desiredReplicas;
+    const currentReplicas = replicasSample?.value ?? desiredReplicas;
 
     return {
       targetService,
@@ -128,38 +197,32 @@ export class RemediationEvidenceProvider {
       alertName: incident.alertName,
       alertFingerprint: incident.alertFingerprint,
       alertStartsAt: incident.alertStartsAt,
-      alertFiring: true,
-      alertObservedAt: now,
-      liveness: {
-        state: targetLive ? 'healthy' : 'unreachable',
-        observedAt: now,
-      },
-      readiness: {
-        state: targetReady ? 'healthy' : 'unreachable',
-        observedAt: now,
-      },
+      alertFiring: alertSample.value === 1,
+      alertObservedAt: alertSample.observedAt,
+      liveness: { state: targetLive, observedAt: now },
+      readiness: { state: targetReady, observedAt: now },
       independentFailureObserved: {
-        state: promDeployment.availableReplicas === 0 ? 'unhealthy' : 'healthy',
-        observedAt: promDeployment.observedAt,
+        state: availableReplicas === 0 ? 'unhealthy' : 'healthy',
+        observedAt: availableSample.observedAt,
       },
       deployment: {
-        desiredReplicas: promDeployment.desiredReplicas,
-        availableReplicas: promDeployment.availableReplicas,
-        rolloutInProgress: false,
-        scalingInProgress: false,
-        terminating: false,
-        observedAt: promDeployment.observedAt,
+        desiredReplicas,
+        availableReplicas,
+        rolloutInProgress: updatedReplicas < desiredReplicas,
+        scalingInProgress: currentReplicas !== desiredReplicas,
+        terminating: terminatingSample !== null,
+        observedAt: availableSample.observedAt,
       },
       postgres: {
         state: pgOk ? 'healthy' : 'unhealthy',
         observedAt: now,
       },
       node: {
-        ready: 'healthy',
-        memoryPressure: 'healthy',
-        diskPressure: 'healthy',
-        pidPressure: 'healthy',
-        observedAt: now,
+        ready: nodeReadySample.value === 1 ? 'healthy' : 'unhealthy',
+        memoryPressure: memPressureSample.value === 0 ? 'healthy' : 'unhealthy',
+        diskPressure: diskPressureSample.value === 0 ? 'healthy' : 'unhealthy',
+        pidPressure: pidPressureSample.value === 0 ? 'healthy' : 'unhealthy',
+        observedAt: nodeReadySample.observedAt,
       },
       peerServices,
     };
@@ -177,37 +240,37 @@ export class RemediationEvidenceProvider {
   private async probeHealth(
     service: string,
     kind: 'live' | 'ready',
-  ): Promise<boolean> {
+  ): Promise<HealthSignalState> {
     const port = SERVICE_ENDPOINTS[service]?.port;
     if (!port) {
-      return false;
+      return 'unknown';
     }
     try {
       const res = await fetch(
         `http://${service}.incidentops.svc.cluster.local:${port}/health/${kind}`,
         { signal: AbortSignal.timeout(2000) },
       );
-      return res.ok;
+      if (res.ok) {
+        return 'healthy';
+      }
+      if (res.status >= 500 && res.status < 600) {
+        return 'unhealthy';
+      }
+      return 'unknown';
     } catch {
-      return false;
+      return 'unreachable';
     }
   }
 
-  private async queryPrometheusDeployment(
+  private async queryProm(
     prometheusUrl: string,
-    targetService: string,
-  ): Promise<{
-    desiredReplicas: number;
-    availableReplicas: number;
-    observedAt: Date;
-  } | null> {
+    promql: string,
+  ): Promise<PromSample | null> {
     try {
-      const query = encodeURIComponent(
-        `kube_deployment_status_replicas_available{namespace="incidentops",deployment="${targetService}"}`,
+      const res = await fetch(
+        `${prometheusUrl}/api/v1/query?query=${encodeURIComponent(promql)}`,
+        { signal: AbortSignal.timeout(2000) },
       );
-      const res = await fetch(`${prometheusUrl}/api/v1/query?query=${query}`, {
-        signal: AbortSignal.timeout(2000),
-      });
       if (!res.ok) {
         return null;
       }
@@ -219,9 +282,12 @@ export class RemediationEvidenceProvider {
       if (!sample || sample[1] === undefined) {
         return null;
       }
+      const value = Number(sample[1]);
+      if (!Number.isFinite(value)) {
+        return null;
+      }
       return {
-        desiredReplicas: 1,
-        availableReplicas: Number(sample[1]),
+        value,
         observedAt: new Date(sample[0] * 1000),
       };
     } catch {
