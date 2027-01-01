@@ -482,4 +482,25 @@ describe('RemediationsService', () => {
             'Remediation attempt not found',
         );
     });
+
+    it('getCandidates returns [] when REMEDIATION_ENABLED is false', async () => {
+        const readDataSource = {
+            getRepository: jest.fn(),
+        } as unknown as DataSource;
+        const readService = new RemediationsService(
+            readDataSource,
+            {} as RemediationPolicyService,
+            {
+                enabled: false,
+                cooldownSeconds: 900,
+                maxAttemptsPerIncident: 1,
+                evidenceMaxAgeSeconds: 60,
+                claimLeaseSeconds: 60,
+                warnings: [],
+            },
+        );
+
+        await expect(readService.getCandidates()).resolves.toEqual([]);
+        expect(readDataSource.getRepository).not.toHaveBeenCalled();
+    });
 });

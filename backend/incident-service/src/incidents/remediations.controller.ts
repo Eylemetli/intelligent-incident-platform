@@ -42,6 +42,12 @@ export class RemediationsController {
     private readonly executionProvider: RemediationExecutionProvider,
   ) {}
 
+  @Get('candidates')
+  @HttpCode(HttpStatus.OK)
+  async getCandidates() {
+    return this.remediationsService.getCandidates();
+  }
+
   @Get(':id')
   @HttpCode(HttpStatus.OK)
   async getById(

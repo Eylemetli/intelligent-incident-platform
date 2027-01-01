@@ -52,6 +52,54 @@ export class RemediationsService {
         private readonly config: RemediationConfig,
     ) {}
 
+    async getCandidates(): Promise<
+        Array<{
+            incidentId: string;
+            targetService: string;
+            action: RemediationAction;
+            idempotencyKey: string;
+        }>
+    > {
+        if (!this.config.enabled) {
+            return [];
+        }
+
+        const incidents = await this.dataSource
+            .getRepository(Incident)
+            .createQueryBuilder('incident')
+            .where('incident.source = :source', { source: 'MONITORING' })
+            .andWhere('incident.status IN (:...statuses)', {
+                statuses: ['OPEN', 'INVESTIGATING'],
+            })
+            .andWhere('incident.severity IN (:...severities)', {
+                severities: ['HIGH', 'CRITICAL'],
+            })
+            .andWhere('incident.alertName IN (:...alerts)', {
+                alerts: ['ServiceDown', 'DeploymentUnavailable'],
+            })
+            .andWhere('incident.sourceService IN (:...targets)', {
+                targets: ['auth-service', 'order-service', 'payment-service'],
+            })
+            .andWhere(
+                `NOT EXISTS (
+                    SELECT 1 FROM remediation_attempts r
+                    WHERE r.incident_id = incident.id
+                    AND r.status IN ('pending', 'running', 'verification_pending')
+                )`,
+            )
+            .orderBy('incident.createdAt', 'ASC')
+            .addOrderBy('incident.id', 'ASC')
+            .limit(10)
+            .getMany();
+
+        return incidents.map((inc) => ({
+            incidentId: inc.id,
+            targetService: inc.sourceService,
+            action: RemediationAction.DEPLOYMENT_RESTART,
+            idempotencyKey: `rem:${inc.id}:1`,
+        }));
+    }
+
     async getAttemptById(attemptId: string): Promise<SafeRemediationAttempt> {
         const attempt = await this.dataSource
             .getRepository(RemediationAttempt)

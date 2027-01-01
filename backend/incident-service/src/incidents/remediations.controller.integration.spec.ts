@@ -46,6 +46,7 @@ describe('RemediationsController (HTTP Integration)', () => {
   };
 
   const mockRemediationsService = {
+    getCandidates: jest.fn(),
     getAttemptById: jest.fn<Promise<SafeRemediationAttempt>, [string]>(),
     authorize: jest.fn(),
     claim: jest.fn(),
@@ -118,6 +119,27 @@ describe('RemediationsController (HTTP Integration)', () => {
 
   afterAll(async () => {
     await app.close();
+  });
+
+  it('GET /internal/remediations/candidates returns candidates with 200 and no-store before :id route', async () => {
+    const candidates = [
+      {
+        incidentId,
+        targetService: 'order-service',
+        action: RemediationAction.DEPLOYMENT_RESTART,
+        idempotencyKey: `rem:${incidentId}:1`,
+      },
+    ];
+    mockRemediationsService.getCandidates.mockResolvedValueOnce(candidates);
+
+    const res = await request(app.getHttpServer())
+      .get('/internal/remediations/candidates')
+      .set('X-Remediation-Service-Key', validKey);
+
+    expect(res.status).toBe(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect(res.body).toEqual(candidates);
+    expect(mockRemediationsService.getAttemptById).not.toHaveBeenCalled();
   });
 
   it('retrieves an existing remediation attempt with 200 and no-store while remediation is disabled', async () => {
