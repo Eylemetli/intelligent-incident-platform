@@ -282,3 +282,12 @@ All endpoints require `X-Remediation-Service-Key` (>= 32 chars, distinct from `I
   - Run tests (Step 102.4.6.2): `$env:REMEDIATION_PG_TEST_ENABLED='true'; $env:REMEDIATION_TEST_DB_USER='remediation_test'; $env:REMEDIATION_TEST_DB_PASSWORD='remediation_test_pw'; $env:REMEDIATION_TEST_DB_NAME='incident_remediation_test'; pnpm --dir backend/incident-service test:remediation-pg`
   - Cleanup: `docker compose -f infrastructure/docker-compose.remediation-test.yml down -v`
 - **Status:** Environment prepared and Compose config validated; containers not started and PostgreSQL concurrency tests not yet implemented.
+
+## Step 102.4.6.2 — Real PostgreSQL Remediation Concurrency Tests (Verified Locally on Isolated Test Container)
+- **Migrations & Schema:** Applied the full `incident-service` migration chain to `incident_remediation_test` via `runTestMigrations()` (`synchronize: false`); verified `incidents`, `notification_deliveries`, `remediation_attempts`, `migrations`, and ownership columns (`claim_token_hash`, `lease_expires_at`, `failure_code`).
+- **Concurrency Scenarios (15/15 Passed x 3 Consecutive Runs):**
+  - **Authorization:** Same incident/key (`AUTHORIZED` + `IDEMPOTENT_REPLAY`), different keys with `QueryRunner` `pg_advisory_xact_lock` contention (`AUTHORIZED` + `ACTIVE_ATTEMPT_EXISTS`), different incidents/same service, different target services without global lock, and shared key conflict (`IDEMPOTENCY_CONFLICT`).
+  - **Claim & Ownership:** Barrier-synchronized dual claim (1 `claimed: true` with 64-hex token, 1 `INVALID_STATE`), SHA-256 `claimTokenHash` persistence only, invalid token rejection (`INVALID_CLAIM_TOKEN`), and expired running lease non-reclaim / blocking.
+  - **Outcome Reporting:** Concurrent `accepted` (`PATCH_ACCEPTED` + `IDEMPOTENT_REPLAY`), concurrent `accepted`/`failed`, concurrent `failed` (`DEFINITIVE_FAILURE_RECORDED` + `IDEMPOTENT_REPLAY`), and `ambiguous` (`AMBIGUOUS_OUTCOME_RECORDED` + `IDEMPOTENT_REPLAY`, blocking `failed` with `OUTCOME_CONFLICT`, allowing `accepted`).
+  - **Cooldown, Budget & Rollback:** `COOLDOWN_ACTIVE`, `attemptNumber` increment, `MAX_ATTEMPTS_REACHED`, and lock release after constraint rollback.
+- **Remaining Limitations:** Unexpected database error propagation is not tested without production hooks; database concurrency tests do not prove exactly-once Kubernetes restart execution; trusted evidence/execution adapters and Kubernetes deployment remain pending.

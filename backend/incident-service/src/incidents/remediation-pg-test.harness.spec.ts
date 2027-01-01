@@ -70,6 +70,7 @@ describe('Remediation PostgreSQL Test Harness Safety', () => {
     expect(orderEvidence.deploymentName).toBe('order-service');
     expect(Object.keys(orderEvidence.peerServices).sort()).toEqual([
       'auth-service',
+      'incident-service',
       'payment-service',
     ]);
 
@@ -78,6 +79,7 @@ describe('Remediation PostgreSQL Test Harness Safety', () => {
     });
     expect(authEvidence.deploymentName).toBe('auth-service');
     expect(Object.keys(authEvidence.peerServices).sort()).toEqual([
+      'incident-service',
       'order-service',
       'payment-service',
     ]);
