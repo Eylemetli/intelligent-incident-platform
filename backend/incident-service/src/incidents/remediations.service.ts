@@ -2,7 +2,12 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { DataSource, In, Not } from 'typeorm';
 import { remediationConfig, type RemediationConfig } from '../config/remediation.config';
-import { Incident } from './entities/incident.entity';
+import {
+    Incident,
+    IncidentSeverity,
+    IncidentSource,
+    IncidentStatus,
+} from './entities/incident.entity';
 import {
     RemediationAction,
     RemediationAttempt,
@@ -67,12 +72,14 @@ export class RemediationsService {
         const incidents = await this.dataSource
             .getRepository(Incident)
             .createQueryBuilder('incident')
-            .where('incident.source = :source', { source: 'MONITORING' })
+            .where('incident.source = :source', {
+                source: IncidentSource.MONITORING,
+            })
             .andWhere('incident.status IN (:...statuses)', {
-                statuses: ['OPEN', 'INVESTIGATING'],
+                statuses: [IncidentStatus.OPEN, IncidentStatus.INVESTIGATING],
             })
             .andWhere('incident.severity IN (:...severities)', {
-                severities: ['HIGH', 'CRITICAL'],
+                severities: [IncidentSeverity.HIGH, IncidentSeverity.CRITICAL],
             })
             .andWhere('incident.alertName IN (:...alerts)', {
                 alerts: ['ServiceDown', 'DeploymentUnavailable'],

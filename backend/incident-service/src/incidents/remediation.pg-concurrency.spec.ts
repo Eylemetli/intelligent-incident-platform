@@ -910,5 +910,20 @@ describe('RemediationsService (Real PostgreSQL Concurrency)', () => {
       expect(res.authorized).toBe(true);
       expect(res.code).toBe('AUTHORIZED');
     });
+
+    it('getCandidates executes against real PostgreSQL without SQL/enum/column errors', async () => {
+      const inc = await seedIncident();
+      const s1 = createTestRemediationsService(ds1, { enabled: true });
+
+      const candidates = await s1.getCandidates();
+      expect(candidates).toEqual([
+        {
+          incidentId: inc.id,
+          targetService: 'order-service',
+          action: RemediationAction.DEPLOYMENT_RESTART,
+          idempotencyKey: `rem:${inc.id}:1`,
+        },
+      ]);
+    });
   });
 });
