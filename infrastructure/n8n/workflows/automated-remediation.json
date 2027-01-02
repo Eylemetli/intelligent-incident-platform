@@ -1,0 +1,280 @@
+{
+  "name": "IncidentOps - Automated Remediation",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -224,
+        0
+      ],
+      "id": "5103076e-7e83-4d8d-adb0-3d86437ea26a",
+      "name": "Remediation Schedule"
+    },
+    {
+      "parameters": {
+        "url": "http://incident-service.incidentops.svc.cluster.local:3004/internal/remediations/candidates",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        -48,
+        0
+      ],
+      "id": "77b62c01-3ce3-43e5-8569-51534289b0f2",
+      "name": "Get Eligible Incidents",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "lVY6YvBOP8eTI89L",
+          "name": "IncidentOps Remediation Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://incident-service.incidentops.svc.cluster.local:3004/internal/remediations/authorize",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  incidentId: $json.incidentId,\n  targetService: $json.targetService,\n  action: $json.action,\n  idempotencyKey: $json.idempotencyKey\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        128,
+        0
+      ],
+      "id": "74fd977f-7197-4965-a52e-4858ae2c6d31",
+      "name": "Authorize Remediation",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "lVY6YvBOP8eTI89L",
+          "name": "IncidentOps Remediation Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "810a8fe5-2890-467b-a587-f078fc3ff3ca",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        304,
+        0
+      ],
+      "id": "32965f02-b9b0-46d8-ae12-f635edd5db2b",
+      "name": "IF Authorized"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://incident-service.incidentops.svc.cluster.local:3004/internal/remediations/' + $json.attempt.id + '/claim' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        416,
+        -160
+      ],
+      "id": "0a4a222c-63cd-41e1-97ef-7951572e6871",
+      "name": "Claim Remediation",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "lVY6YvBOP8eTI89L",
+          "name": "IncidentOps Remediation Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "54adab38-6a4d-4d31-9c3d-99e119d54b51",
+              "leftValue": "={{ $json.claimed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        576,
+        -160
+      ],
+      "id": "5d42e92c-1956-427b-b340-b0b7d948509d",
+      "name": "IF Claimed"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://incident-service.incidentops.svc.cluster.local:3004/internal/remediations/' + $json.attempt.id + '/execute' }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  claimToken: $json.claimToken\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        784,
+        -176
+      ],
+      "id": "c30124dc-6784-4e67-a402-2178caf48412",
+      "name": "Execute Remediation",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "lVY6YvBOP8eTI89L",
+          "name": "IncidentOps Remediation Auth"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Remediation Schedule": {
+      "main": [
+        [
+          {
+            "node": "Get Eligible Incidents",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Eligible Incidents": {
+      "main": [
+        [
+          {
+            "node": "Authorize Remediation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Authorize Remediation": {
+      "main": [
+        [
+          {
+            "node": "IF Authorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Authorized": {
+      "main": [
+        [
+          {
+            "node": "Claim Remediation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Remediation": {
+      "main": [
+        [
+          {
+            "node": "IF Claimed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Claimed": {
+      "main": [
+        [
+          {
+            "node": "Execute Remediation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timeSavedMode": "fixed",
+    "saveDataErrorExecution": "none",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": false,
+    "callerPolicy": "workflowsFromSameOwner",
+    "availableInMCP": false
+  },
+  "versionId": "4fcf255e-60fa-41e3-8fbd-decd7046f83b",
+  "meta": {
+    "instanceId": "114f964d270e67ea79b1bc863badbcab459c338fed4d104faec65894cf3c630a"
+  },
+  "nodeGroups": [],
+  "id": "4YLkcNoN1BdCHUfo",
+  "tags": []
+}

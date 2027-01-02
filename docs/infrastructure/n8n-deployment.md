@@ -301,3 +301,13 @@ All endpoints require `X-Remediation-Service-Key` (>= 32 chars, distinct from `I
 
 ## Step 102.4.8 — Documentation & Final Verification (Finalized, Subject to Final Review)
 - Updated `docs/infrastructure/n8n-deployment.md` with Step 102.4.7 deployment and runtime validation results.
+
+## Step 102 — Automated Remediation Workflow Finalization (Completed & Verified)
+- **Workflow Architecture (`infrastructure/n8n/workflows/automated-remediation.json`):** Orchestrates `GET /internal/remediations/candidates` → `POST /internal/remediations/authorize` → `POST /internal/remediations/:id/claim` → `POST /internal/remediations/:id/execute` using `X-Remediation-Service-Key` without embedded credentials, claim tokens, or pinned data.
+- **Trusted Evidence & Execution Safeguards:** `RemediationEvidenceProvider` collects live Prometheus (`ALERTS`, `kube_deployment_*`, node-scoped `kube_node_status_condition`), Alertmanager (`/api/v2/alerts?active=true`), and direct pod IP `/health/live` & `/health/ready` observations. `RemediationExecutionProvider` enforces atomic `EXECUTION_RESERVED` reservation, `claimTokenHash` ownership, unexpired lease, `resourceVersion` precondition, and `incident-remediation` least-privilege RBAC (`auth-service`, `order-service`, `payment-service`; `n8n-remediation` is `get`-only).
+- **Observed Runtime Validation (Step 102.6):**
+  - Controlled `order-service` readiness failure (`/tmp/incidentops-controlled-failure`) detected; automated Kubernetes deployment restart executed, creating a new `order-service` pod and recovering to `1/1 Running`.
+  - Exactly one remediation attempt recorded for the current alert occurrence with `verification_pending` status.
+  - Disabled-mode validation confirmed `GET /internal/remediations/candidates` returns `[]`.
+  - Both `REMEDIATION_ENABLED` and `KUBERNETES_REMEDIATION_EXECUTION_ENABLED` are currently `false`, and the n8n workflow is unpublished.
+- **Known Limitations:** Intermittent database health timeouts, an unexplained initial workflow authorization-node error, and automated recovery verification and escalation pending **Step 103**.
